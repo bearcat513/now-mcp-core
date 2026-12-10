@@ -1,4 +1,5 @@
 import { parseFieldRules, parseTablePatterns, type FieldRule, type TablePatterns } from "./patterns.ts";
+import { applyProfile, isProfileName, PROFILE_NAMES, PROFILES, type ProfileName } from "./profiles.ts";
 
 export type AuthMode = "service" | "user";
 
@@ -28,6 +29,8 @@ export interface Config {
   rateLimitPerMinute: number;
   /** Optional shared bearer token for /mcp (service mode only). */
   mcpToken: string | null;
+  /** Profiles served: the default one at /mcp, each one at /mcp/<name>. */
+  profiles: readonly ProfileName[];
   port: number;
   /** Problems worth logging at startup that don't stop the server. */
   warnings: readonly string[];
@@ -90,6 +93,16 @@ function parseWriteTools(raw: string | undefined): Set<WriteToolGroup> {
   return new Set(list as WriteToolGroup[]);
 }
 
+function parseProfiles(raw: string | undefined): ProfileName[] {
+  if (!raw) return [...PROFILE_NAMES];
+  const list = [...new Set(raw.split(",").map((p) => p.trim().toLowerCase()).filter(Boolean))];
+  for (const p of list) {
+    if (!isProfileName(p)) throw new Error(`MCP_PROFILES: "${p}" is not one of ${PROFILE_NAMES.join(", ")}`);
+  }
+  if (!list.length) throw new Error("MCP_PROFILES is empty");
+  return list as ProfileName[];
+}
+
 export function loadConfig(env: Env): Config {
   const instance = clean(env.SN_INSTANCE);
   if (!instance) throw new Error("SN_INSTANCE is required");
@@ -142,6 +155,20 @@ export function loadConfig(env: Env): Config {
     }
   }
 
+  const profilesRaw = clean(env.MCP_PROFILES);
+  const profiles = parseProfiles(profilesRaw);
+  // Only for profiles picked on purpose: when every profile is served, unused ones would just add noise.
+  for (const name of profilesRaw ? profiles : []) {
+    const profile = PROFILES[name];
+    if (!profile.writableTables || !profile.writeTools?.includes("generic") || !writeTools.has("generic")) continue;
+    const access = applyProfile({ allowedTables, deniedTables, writableTables, deniedFields, writeTools }, profile);
+    if (!access.writableTables) {
+      warnings.push(
+        `Profile "${name}" can write ${profile.writableTables.join(", ")}, but none of them is in SN_WRITABLE_TABLES, so its generic write tools are not registered`,
+      );
+    }
+  }
+
   return {
     baseUrl,
     authMode,
@@ -155,6 +182,7 @@ export function loadConfig(env: Env): Config {
     writeTools,
     rateLimitPerMinute: parseInteger("MCP_RATE_LIMIT", clean(env.MCP_RATE_LIMIT), 120, 0, 100_000),
     mcpToken,
+    profiles,
     port: parseInteger("PORT", clean(env.PORT), 3000, 1, 65535),
     warnings,
   };

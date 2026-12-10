@@ -44,6 +44,8 @@ export function makeUserResolver(clientFor: (authHeader: string) => SnClient) {
 export interface ToolCallEvent {
   ts: string;
   event: "tool_call";
+  /** The profile (process area) the call came in on. */
+  profile: string;
   user_name: string;
   tool: string | undefined;
   table: string | undefined;

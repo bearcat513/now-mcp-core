@@ -3,6 +3,7 @@ import { TtlCache } from "../cache.ts";
 import { makeMetadata } from "../metadata.ts";
 import { makePolicy } from "../policy.ts";
 import { VERSION, type SnClient } from "../servicenow.ts";
+import { applyProfile, DEFAULT_PROFILE, PROFILES, type ProfileName } from "../profiles.ts";
 import { makeToolRegistrar, type AuditSink, type RegisterTool, type ServerConfig, type ToolContext } from "./shared.ts";
 import { registerFindTables } from "./find-tables.ts";
 import { registerDescribeTable } from "./describe-table.ts";
@@ -33,6 +34,8 @@ javascript:gs.getUserID() in encoded queries for "me"/"my". Invalid field names 
 silently ignored by ServiceNow, so check names with sn_describe_table.`;
 
 export interface CreateServerOptions {
+  /** Process-area profile (see src/profiles.ts); the default profile when omitted. */
+  profile?: ProfileName;
   /** Metadata cache shared across requests; a fresh one is used when omitted. */
   cache?: TtlCache;
   /** Separates callers in the shared cache (a token hash in user mode). */
@@ -42,10 +45,33 @@ export interface CreateServerOptions {
 }
 
 export function createServer(sn: SnClient, config: ServerConfig, opts: CreateServerOptions = {}): McpServer {
-  const server = new McpServer({ name: "servicenow-mcp", version: VERSION }, { instructions: SERVER_INSTRUCTIONS });
+  const profile = PROFILES[opts.profile ?? DEFAULT_PROFILE];
+  const server = new McpServer(
+    { name: "servicenow-mcp", version: VERSION },
+    { instructions: profile.instructions ?? SERVER_INSTRUCTIONS },
+  );
+  registerTools(sn, config, opts, makeToolRegistrar(server, opts.onCall));
+  return server;
+}
+
+/** The tools a profile registers under this config, without building a server. */
+export function toolNames(config: ServerConfig, profile: ProfileName = DEFAULT_PROFILE): string[] {
+  const names: string[] = [];
+  const noServiceNow = (() => Promise.reject(new Error("not connected"))) as unknown as SnClient;
+  registerTools(noServiceNow, config, { profile }, (name) => void names.push(name));
+  return names;
+}
+
+function registerTools(sn: SnClient, envConfig: ServerConfig, opts: CreateServerOptions, register: ToolContext["tool"]) {
+  const profile = PROFILES[opts.profile ?? DEFAULT_PROFILE];
+  const config: ServerConfig = { ...envConfig, ...applyProfile(envConfig, profile) };
+  const allowedNames = profile.tools ? new Set(profile.tools) : null;
   const meta = makeMetadata(sn, opts.cache, opts.cacheNamespace);
   const policy = makePolicy(config, meta);
-  const ctx: ToolContext = { sn, config, meta, policy, tool: makeToolRegistrar(server, opts.onCall) };
+  const tool: ToolContext["tool"] = (name, def, handler) => {
+    if (!allowedNames || allowedNames.has(name)) register(name, def, handler);
+  };
+  const ctx: ToolContext = { sn, config, meta, policy, tool };
 
   const tools: RegisterTool[] = [
     registerFindTables,
@@ -67,6 +93,5 @@ export function createServer(sn: SnClient, config: ServerConfig, opts: CreateSer
   if (writes.has("comments")) tools.push(registerAddComment, registerAddWorkNote);
   if (writes.has("approvals") && policy.canRead(APPROVAL_TABLE)) tools.push(registerApprove, registerReject);
 
-  for (const register of tools) register(ctx);
-  return server;
+  for (const r of tools) r(ctx);
 }

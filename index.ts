@@ -1,6 +1,7 @@
 import { loadConfig } from "./src/config.ts";
 import { createApp } from "./src/app.ts";
 import { VERSION } from "./src/servicenow.ts";
+import { toolNames } from "./src/tools/index.ts";
 
 let config;
 try {
@@ -24,6 +25,7 @@ console.log(
     writableTables: config.writableTables?.entries ?? [],
     deniedFields: config.deniedFields.map((r) => r.source),
     rateLimitPerMinute: config.rateLimitPerMinute,
+    profiles: Object.fromEntries(config.profiles.map((p) => [p, toolNames(config, p)])),
     port: config.port,
   }),
 );

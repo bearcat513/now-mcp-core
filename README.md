@@ -14,7 +14,7 @@ curl localhost:3000/health
 bun run inspector           # Streamable HTTP → http://localhost:3000/mcp
 ```
 
-To use it from Claude Code: `claude mcp add --transport http servicenow http://localhost:3000/mcp`
+To use it from Claude Code: `claude mcp add --transport http servicenow http://localhost:3000/mcp` (or `…/mcp/itsm` for one [profile](#profiles)).
 
 ## Layout
 
@@ -22,6 +22,7 @@ To use it from Claude Code: `claude mcp add --transport http servicenow http://l
 |---|---|
 | `index.ts` | Entry point: loads config, logs warnings and startup, serves the app |
 | `src/config.ts` | Env parsing and startup checks |
+| `src/profiles.ts` | Process-area profiles (`itsm`, `esc`, `csm`, `cmdb`): tools, tables and instructions per endpoint |
 | `src/patterns.ts` | Table and field patterns (`cmdb_ci_*`, `sys_user.mobile_phone`, `*.u_ssn`) |
 | `src/servicenow.ts` | REST client: auth, User-Agent, timeout, retries on 429/503, `ServiceNowError` with a hint for the model |
 | `src/metadata.ts` | Cached table hierarchy, dictionary, user language and number prefixes |
@@ -31,7 +32,7 @@ To use it from Claude Code: `claude mcp add --transport http servicenow http://l
 | `src/tools/` | `index.ts` has `createServer()`; one file per tool or tool family; `shared.ts` has the tool wrapper and record lookup |
 | `src/audit.ts` | Token-hash → user_name resolver and the audit line type |
 | `src/rate-limit.ts` | Per-caller token bucket |
-| `src/app.ts` | Hono app: `/health`, audit, auth, rate limit, stateless `/mcp` |
+| `src/app.ts` | Hono app: `/health`, audit, auth, rate limit, stateless `/mcp` and `/mcp/<profile>` |
 | `test/` | `bun test` suites against a mocked ServiceNow |
 
 ## Configuration
@@ -48,6 +49,7 @@ To use it from Claude Code: `claude mcp add --transport http servicenow http://l
 | `SN_WRITE_TOOLS` | `generic` | Write tool groups when writes are on: `generic` (create/update), `comments` (comments, work notes), `approvals` (approve, reject) |
 | `SN_WRITABLE_TABLES` | none | Tables the `generic` tools may write. Empty means `sn_create_record`/`sn_update_record` are not registered. |
 | `MCP_RATE_LIMIT` | `120` | Tool calls per minute per caller token, per replica. `0` turns it off. |
+| `MCP_PROFILES` | all | Comma-separated [profiles](#profiles) to serve, e.g. `itsm,esc`. `default` is the one at `/mcp`; leave it out to serve only the named endpoints. |
 | `MCP_TOKEN` | – | Service mode only; required bearer token for `/mcp` |
 | `PORT` | `3000` | `8080` in the container |
 
@@ -60,6 +62,30 @@ Startup prints a warning for risky or contradictory settings (no allowlist, gene
 - **`javascript:` in queries** is limited to current-user and date helpers: `gs.getUserID()`, `gs.getUserName()`, `gs.getUser().getMyGroups()`, `getMyGroups()`, `gs.beginningOf…()`/`gs.endOf…()`, `gs.daysAgo(n)` and similar, and `gs.dateGenerate(…)`.
 - **Purpose-built tools** follow the allowlist: `sn_search_knowledge` needs `kb_knowledge`, the approval tools need `sysapproval_approver`, and `sn_customer_qbr` needs `sn_customerservice_case` and `customer_account` (SLA figures are added when `task_sla` is allowed too). `sn_get_journal` and the comment tools need the record's table, and they read and write `sys_journal_field` and the journal fields without it being listed.
 - **Writes**: generic writes need `SN_WRITABLE_TABLES`. Every key is checked against the dictionary first: unknown, read-only and denied fields are refused, because ServiceNow would otherwise ignore them silently. Comments and work notes only work on tables that extend `task`. Approve/reject only act on the current user's own pending approvals; delegated approvals are not included.
+
+## Profiles
+
+Each process area gets its own endpoint, with a small tool set (at most 20, enforced by `test/profiles.test.ts`), its own table allowlist and its own server instructions. In Copilot Studio, create one agent per process area and point it at that area's URL. All of them use the same OAuth connection.
+
+| Endpoint | Profile | Tools (with every write group on) | Tables |
+|---|---|---|---|
+| `/mcp` | `default` | Everything the env config allows (up to 17) | Env allowlist |
+| `/mcp/itsm` | IT service management | core + comment, work note, create/update (≤ 12) | incident, problem, change and their tasks, `task_ci`, `cmdb_ci`, people |
+| `/mcp/esc` | Employee self-service | core + my approvals, approve, reject, comment (≤ 12) | requests/RITMs/catalog tasks, incident, approvals, people |
+| `/mcp/csm` | Customer service | core + QBR, comment, work note, create/update (≤ 13) | `sn_customerservice_*`, accounts, contacts, SLAs, contracts, people |
+| `/mcp/cmdb` | CMDB (read-only) | core + find tables (9) | `cmdb_ci*`, `cmdb_rel_ci`, `task_ci`, people |
+
+Core (every profile): `sn_whoami`, `sn_get_record`, `sn_query`, `sn_aggregate`, `sn_get_journal`, `sn_search_knowledge`, `sn_describe_table`, `sn_get_choices`. "People" is `sys_user`, `sys_user_group`, `cmn_location`, `cmn_department` and `core_company`. All profiles also read `kb_knowledge`.
+
+A profile can only **narrow** the env config, never widen it:
+- its table allowlist is intersected with `SN_ALLOWED_TABLES`
+- its denied tables and fields are added to `SN_DENIED_TABLES` / `SN_DENIED_FIELDS`
+- its writable tables and write groups are intersected with `SN_WRITABLE_TABLES` / `SN_WRITE_TOOLS`
+- `SN_READ_ONLY=true` still turns every write tool off
+
+So, for example, `/mcp/csm` only gets `sn_create_record`/`sn_update_record` when `SN_WRITABLE_TABLES` includes `sn_customerservice_case`. When `MCP_PROFILES` names a profile whose writable tables don't overlap `SN_WRITABLE_TABLES`, startup warns about it.
+
+All profiles share one process, metadata cache and per-caller rate limit. To isolate an area (its own scaling, network rules or env), run the same image as another Container App with `MCP_PROFILES=<name>`. `/health` and the startup log show each served profile's tools. To add a profile, add an entry to `PROFILES` in `src/profiles.ts`; the tests check that it stays at 20 tools or fewer and only names tools that exist.
 
 ## Tools
 
@@ -85,7 +111,7 @@ There is no delete tool. Long text values are truncated (2,000 characters in rec
 Each `tools/call` writes one JSON line to stdout:
 
 ```json
-{"ts":"…","event":"tool_call","user_name":"abel.tuter","tool":"sn_update_record","table":"incident","status":200,
+{"ts":"…","event":"tool_call","profile":"itsm","user_name":"abel.tuter","tool":"sn_update_record","table":"incident","status":200,
  "is_error":false,"sys_id":"…","fields":["short_description"],"ms":412}
 ```
 

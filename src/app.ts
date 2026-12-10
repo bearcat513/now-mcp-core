@@ -4,7 +4,8 @@ import { bodyLimit } from "hono/body-limit";
 import { StreamableHTTPTransport } from "@hono/mcp";
 import type { Config } from "./config.ts";
 import { makeClient, VERSION, type ClientOptions, type FetchFn } from "./servicenow.ts";
-import { createServer } from "./tools/index.ts";
+import { createServer, toolNames } from "./tools/index.ts";
+import { DEFAULT_PROFILE, isProfileName, type ProfileName } from "./profiles.ts";
 import type { CallAudit } from "./tools/shared.ts";
 import { hashToken, makeUserResolver, type ToolCallEvent } from "./audit.ts";
 import { TtlCache } from "./cache.ts";
@@ -30,7 +31,15 @@ type Vars = {
   auditDetails: Map<string | number, CallAudit>;
   /** Authorization header to use for ServiceNow. */
   snAuth: string;
+  /** Profile picked by the path: /mcp is the default profile, /mcp/<name> a named one. */
+  profile: ProfileName;
 };
+
+/** The profile a /mcp path asks for, or null when the path names none. */
+function profileFromPath(path: string): string | null {
+  const m = /^\/mcp(?:\/([^/]+))?$/.exec(path);
+  return m ? (m[1] ?? DEFAULT_PROFILE) : null;
+}
 
 const defaultLog = (e: ToolCallEvent) => console.log(JSON.stringify(e));
 
@@ -44,14 +53,33 @@ export function createApp(config: Config, deps: AppDeps = {}) {
 
   const app = new Hono<{ Variables: Vars }>();
 
+  const served = new Set<string>(config.profiles);
+  // Tool counts don't depend on the caller, so work them out once.
+  const toolCounts = Object.fromEntries(config.profiles.map((p) => [p, toolNames(config, p).length]));
+
   app.get("/health", (c) =>
-    c.json({ ok: true, version: VERSION, instance: config.baseUrl, authMode: config.authMode, readOnly: config.readOnly }),
+    c.json({
+      ok: true,
+      version: VERSION,
+      instance: config.baseUrl,
+      authMode: config.authMode,
+      readOnly: config.readOnly,
+      profiles: toolCounts,
+    }),
   );
 
-  app.use("/mcp", bodyLimit({ maxSize: 1024 * 1024 }));
+  // "/mcp/*" also matches "/mcp". Unknown or unserved profiles stop here, before auth or body parsing.
+  app.use("/mcp/*", async (c, next) => {
+    const profile = profileFromPath(c.req.path);
+    if (!profile || !served.has(profile) || !isProfileName(profile)) return c.text("Not Found", 404);
+    c.set("profile", profile);
+    await next();
+  });
+
+  app.use("/mcp/*", bodyLimit({ maxSize: 1024 * 1024 }));
 
   // Audit: one JSON line per tools/call, written after the response so it adds no latency.
-  app.use("/mcp", async (c, next) => {
+  app.use("/mcp/*", async (c, next) => {
     const started = Date.now();
     let rpc: unknown;
     if (c.req.method === "POST") {
@@ -97,6 +125,7 @@ export function createApp(config: Config, deps: AppDeps = {}) {
         log({
           ts: new Date().toISOString(),
           event: "tool_call",
+          profile: c.get("profile"),
           user_name,
           tool: call.params?.name,
           table: typeof call.params?.arguments?.table === "string" ? call.params.arguments.table : undefined,
@@ -113,11 +142,11 @@ export function createApp(config: Config, deps: AppDeps = {}) {
   });
 
   if (config.authMode === "service" && config.mcpToken) {
-    app.use("/mcp", bearerAuth({ token: config.mcpToken }));
+    app.use("/mcp/*", bearerAuth({ token: config.mcpToken }));
   }
 
   // Authentication (user mode) and per-caller rate limiting.
-  app.use("/mcp", async (c, next) => {
+  app.use("/mcp/*", async (c, next) => {
     const auth = c.req.header("authorization");
     if (config.authMode === "user") {
       if (!auth?.startsWith("Bearer ") || auth.length <= "Bearer ".length) {
@@ -141,11 +170,12 @@ export function createApp(config: Config, deps: AppDeps = {}) {
     await next();
   });
 
-  app.all("/mcp", async (c) => {
+  app.all("/mcp/:profile?", async (c) => {
     const snAuth = c.get("snAuth");
     const details = c.get("auditDetails");
     // Stateless: a new server and transport per request; only the metadata cache survives between requests.
     const server = createServer(clientFor(snAuth), config, {
+      profile: c.get("profile"),
       cache: metadataCache,
       cacheNamespace: config.authMode === "user" ? hashToken(snAuth) : "service",
       onCall: (id, d) => details.set(id, d),
