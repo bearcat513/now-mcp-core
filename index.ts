@@ -1,5 +1,6 @@
 import { loadConfig } from "./src/config.ts";
 import { createApp } from "./src/app.ts";
+import { VERSION } from "./src/servicenow.ts";
 
 let config;
 try {
@@ -9,16 +10,20 @@ try {
   process.exit(1);
 }
 
-if (!config.allowedTables) {
-  console.warn("servicenow-mcp: SN_ALLOWED_TABLES is not set; every table the caller can read is exposed");
-}
+for (const warning of config.warnings) console.warn(`servicenow-mcp: ${warning}`);
 console.log(
   JSON.stringify({
     event: "startup",
+    version: VERSION,
     instance: config.baseUrl,
     authMode: config.authMode,
     readOnly: config.readOnly,
-    allowedTables: config.allowedTables ? [...config.allowedTables] : "all",
+    writeTools: [...config.writeTools],
+    allowedTables: config.allowedTables?.entries ?? "all",
+    deniedTables: config.deniedTables?.entries ?? [],
+    writableTables: config.writableTables?.entries ?? [],
+    deniedFields: config.deniedFields.map((r) => r.source),
+    rateLimitPerMinute: config.rateLimitPerMinute,
     port: config.port,
   }),
 );

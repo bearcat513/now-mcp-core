@@ -1,8 +1,8 @@
 # servicenow-mcp
 
-A small ServiceNow MCP server (Bun + Hono + the official MCP TypeScript SDK) that Microsoft 365 Copilot uses through a Copilot Studio agent. It forwards each caller's own ServiceNow OAuth token, so every call runs as the real user under ServiceNow ACLs. The server stores no tokens or sessions.
+A small ServiceNow MCP server (Bun + Hono + the official MCP TypeScript SDK) that Microsoft 365 Copilot uses through a Copilot Studio agent. It forwards each caller's own ServiceNow OAuth token, so every call runs as the real user under ServiceNow ACLs. The server stores no tokens or sessions; the only state it keeps is a short-lived, per-caller cache of table metadata.
 
-The full plan (ServiceNow OAuth, Azure Container Apps, Copilot Studio) is in [`notes/`](notes/Custom__ServiceNow-MCP-Copilot-Azure-Implementation-Guide.md). This repo covers Phase 0, the server itself.
+The full plan (ServiceNow OAuth, Azure Container Apps, Copilot Studio) is in [`notes/`](notes/Custom__ServiceNow-MCP-Copilot-Azure-Implementation-Guide.md). This repo covers Phase 0, the server itself. [`RECOMMENDATIONS.md`](RECOMMENDATIONS.md) tracks what has been improved and what's next.
 
 ## Quick start
 
@@ -20,13 +20,18 @@ To use it from Claude Code: `claude mcp add --transport http servicenow http://l
 
 | Path | What |
 |---|---|
-| `index.ts` | Entry point: loads config, logs startup, serves the app |
+| `index.ts` | Entry point: loads config, logs warnings and startup, serves the app |
 | `src/config.ts` | Env parsing and startup checks |
-| `src/servicenow.ts` | REST client: adds auth, throws `ServiceNowError` on non-2xx, returns `result` |
-| `src/helpers.ts` | Zod identifier schemas, table allowlist, `run()`, `tableHierarchy()` |
-| `src/tools/` | `index.ts` has `createServer()`; one file per MCP tool, shared schemas in `shared.ts` |
-| `src/audit.ts` | Token-hash → user_name resolver for audit lines |
-| `src/app.ts` | Hono app: `/health`, auth, audit middleware, stateless `/mcp` |
+| `src/patterns.ts` | Table and field patterns (`cmdb_ci_*`, `sys_user.mobile_phone`, `*.u_ssn`) |
+| `src/servicenow.ts` | REST client: auth, User-Agent, timeout, retries on 429/503, `ServiceNowError` with a hint for the model |
+| `src/metadata.ts` | Cached table hierarchy, dictionary, user language and number prefixes |
+| `src/policy.ts` | Table/field access rules, dot-walk checks, encoded-query parsing, `javascript:` allowlist |
+| `src/cache.ts` | TTL + LRU promise cache |
+| `src/helpers.ts` | Zod identifier schemas, error classification, default fields, `tableHierarchy()` |
+| `src/tools/` | `index.ts` has `createServer()`; one file per tool or tool family; `shared.ts` has the tool wrapper and record lookup |
+| `src/audit.ts` | Token-hash → user_name resolver and the audit line type |
+| `src/rate-limit.ts` | Per-caller token bucket |
+| `src/app.ts` | Hono app: `/health`, audit, auth, rate limit, stateless `/mcp` |
 | `test/` | `bun test` suites against a mocked ServiceNow |
 
 ## Configuration
@@ -36,14 +41,55 @@ To use it from Claude Code: `claude mcp add --transport http servicenow http://l
 | `SN_INSTANCE` | required | `dev12345` or `https://contoso.service-now.com` |
 | `SN_AUTH_MODE` | `service` | `user` forwards the caller's `Authorization: Bearer` token |
 | `SN_USER` / `SN_PASSWORD` or `SN_TOKEN` | – | Service mode only |
-| `SN_READ_ONLY` | `true` | `false` registers `sn_create_record` and `sn_update_record` |
-| `SN_ALLOWED_TABLES` | all tables | Comma-separated allowlist. Always set it. |
+| `SN_ALLOWED_TABLES` | all tables | Comma-separated names or prefix patterns (`cmdb_ci_*`). Always set it. |
+| `SN_DENIED_TABLES` | none | Always blocked, even when the allowlist matches (e.g. `cmdb_ci_appl_secret`, `sys_*`) |
+| `SN_DENIED_FIELDS` | none | `table.field`, `prefix*.field` or `*.field`. Never returned, queried, grouped or written. A rule on a parent table covers its children (`task.work_notes` covers `incident`). |
+| `SN_READ_ONLY` | `true` | Master switch: `false` lets the tools in `SN_WRITE_TOOLS` register |
+| `SN_WRITE_TOOLS` | `generic` | Write tool groups when writes are on: `generic` (create/update), `comments` (comments, work notes), `approvals` (approve, reject) |
+| `SN_WRITABLE_TABLES` | none | Tables the `generic` tools may write. Empty means `sn_create_record`/`sn_update_record` are not registered. |
+| `MCP_RATE_LIMIT` | `120` | Tool calls per minute per caller token, per replica. `0` turns it off. |
 | `MCP_TOKEN` | – | Service mode only; required bearer token for `/mcp` |
 | `PORT` | `3000` | `8080` in the container |
 
+Startup prints a warning for risky or contradictory settings (no allowlist, generic writes with no writable tables, and so on).
+
+### Access rules
+
+- **Tables**: a table is readable when the allowlist matches it and the deny list doesn't.
+- **Dot-walking** (`caller_id.email`, `assigned_to.manager.name`): when any table or field restriction is set, every hop is resolved through `sys_dictionary`. The call is refused if a hop lands on a table that isn't allowed or touches a denied field. This applies to `fields`, `query`, `order_by`, `group_by` and the aggregate fields. Callers need read access to `sys_dictionary` and `sys_db_object` to dot-walk; without it, dot-walked fields are refused (fail closed). Related-list conditions (`RLQUERY`) are refused while restrictions are set.
+- **`javascript:` in queries** is limited to current-user and date helpers: `gs.getUserID()`, `gs.getUserName()`, `gs.getUser().getMyGroups()`, `getMyGroups()`, `gs.beginningOf…()`/`gs.endOf…()`, `gs.daysAgo(n)` and similar, and `gs.dateGenerate(…)`.
+- **Purpose-built tools** follow the allowlist: `sn_search_knowledge` needs `kb_knowledge`, the approval tools need `sysapproval_approver`, and `sn_customer_qbr` needs `sn_customerservice_case` and `customer_account` (SLA figures are added when `task_sla` is allowed too). `sn_get_journal` and the comment tools need the record's table, and they read and write `sys_journal_field` and the journal fields without it being listed.
+- **Writes**: generic writes need `SN_WRITABLE_TABLES`. Every key is checked against the dictionary first: unknown, read-only and denied fields are refused, because ServiceNow would otherwise ignore them silently. Comments and work notes only work on tables that extend `task`. Approve/reject only act on the current user's own pending approvals; delegated approvals are not included.
+
 ## Tools
 
-`sn_find_tables`, `sn_describe_table`, `sn_get_choices`, `sn_query`, `sn_get_record`, `sn_aggregate`, `sn_whoami`, plus `sn_create_record` and `sn_update_record` when writes are on. There is no delete tool. See Appendix A of the guide.
+| Tool | What |
+|---|---|
+| `sn_get_record` | One record by number (`INC0010023`; the table is inferred from the prefix via `sys_number`) or by table + sys_id |
+| `sn_query` | Records by encoded query, with `order_by`, paging and a default field set when `fields` is omitted |
+| `sn_aggregate` | Counts, optionally grouped, plus `avg`/`sum`/`min`/`max` fields and a `having` filter |
+| `sn_search_knowledge` | Knowledge search: the Knowledge Management API (`/api/sn_km_api`), falling back to a `123TEXTQUERY321` table search when that plugin isn't active |
+| `sn_get_journal` | Comments and work notes for a record, newest first |
+| `sn_my_approvals` | The current user's pending approvals |
+| `sn_whoami` | The current user, with sys_id and groups |
+| `sn_customer_qbr` | Quarterly business review deck (.pptx) for one customer account, built from `sn_customerservice_case` (and `task_sla` when allowed): volume trend, priority/category mix, SLA compliance, resolution time, open backlog and next steps vs. the previous quarter. Returns a JSON summary plus the file as an embedded resource (base64 `blob`). Needs `sn_customerservice_case` and `customer_account` in the allowlist. |
+| `sn_find_tables`, `sn_describe_table`, `sn_get_choices` | Schema discovery. `sn_describe_table` filters with `search`, `include_inherited` and `types`. `sn_get_choices` uses the user's language. |
+| `sn_add_comment`, `sn_add_work_note` | Write group `comments` |
+| `sn_approve`, `sn_reject` | Write group `approvals`; reject needs a comment |
+| `sn_create_record`, `sn_update_record` | Write group `generic`, limited to `SN_WRITABLE_TABLES`. Return `{ table, sys_id, number, values }`. |
+
+There is no delete tool. Long text values are truncated (2,000 characters in records, 4,000 in journal entries). Appendix A of the guide describes the original seven tools.
+
+## Audit log
+
+Each `tools/call` writes one JSON line to stdout:
+
+```json
+{"ts":"…","event":"tool_call","user_name":"abel.tuter","tool":"sn_update_record","table":"incident","status":200,
+ "is_error":false,"sys_id":"…","fields":["short_description"],"ms":412}
+```
+
+`status` is the HTTP status of `/mcp`, which is 200 even when the tool failed. Use `is_error` and `error_kind` (`invalid_input`, `auth`, `acl`, `not_found`, `rate_limit`, `bad_request`, `timeout`, `network`, `upstream`, `mcp_rate_limit`, `unauthorized`), and `sn_status` for the ServiceNow HTTP status. Writes log the record's `sys_id` and the field **names**, never the values. Tokens are never logged.
 
 ## Checks
 

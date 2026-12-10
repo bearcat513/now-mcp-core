@@ -1,8 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { Config } from "../config.ts";
-import type { SnClient } from "../servicenow.ts";
-import { makeTableGuard } from "../helpers.ts";
-import type { RegisterTool, ToolContext } from "./shared.ts";
+import { TtlCache } from "../cache.ts";
+import { makeMetadata } from "../metadata.ts";
+import { makePolicy } from "../policy.ts";
+import { VERSION, type SnClient } from "../servicenow.ts";
+import { makeToolRegistrar, type AuditSink, type RegisterTool, type ServerConfig, type ToolContext } from "./shared.ts";
 import { registerFindTables } from "./find-tables.ts";
 import { registerDescribeTable } from "./describe-table.ts";
 import { registerGetChoices } from "./get-choices.ts";
@@ -12,39 +13,60 @@ import { registerAggregate } from "./aggregate.ts";
 import { registerWhoami } from "./whoami.ts";
 import { registerCreateRecord } from "./create-record.ts";
 import { registerUpdateRecord } from "./update-record.ts";
+import { registerAddComment, registerAddWorkNote, registerGetJournal } from "./journal.ts";
+import { APPROVAL_TABLE, registerApprove, registerMyApprovals, registerReject } from "./approvals.ts";
+import { KB_TABLE, registerSearchKnowledge } from "./knowledge.ts";
+import { ACCOUNT_TABLE, CASE_TABLE, registerCustomerQbr } from "./customer-qbr.ts";
 
 export const SERVER_INSTRUCTIONS = `Tools for reading (and, if enabled, writing) ServiceNow data as the signed-in user.
 Workflow:
-1. sn_find_tables – find the right table (e.g. "server" -> cmdb_ci_server)
-2. sn_describe_table – learn its fields, types and references
-3. sn_get_choices – look up valid values for choice fields like state
-4. sn_query / sn_get_record / sn_aggregate – read data
-5. sn_create_record / sn_update_record – write data (only when enabled; confirm with the user first)
-Tips: always pass fields and keep limit small. Use sn_aggregate for counts. Use sn_whoami or
+1. Record numbers (INC0010023, CHG…, RITM…, KB…): sn_get_record with just the number; sn_get_journal for its comments/work notes
+2. "How do I…" questions: sn_search_knowledge
+3. Pending approvals: sn_my_approvals
+   Customer QBR / quarterly review deck for an account: sn_customer_qbr (returns a .pptx)
+4. Otherwise: sn_find_tables to find the table, sn_describe_table for its fields, sn_get_choices for values of choice fields like state,
+   then sn_query / sn_aggregate to read
+5. Writes (only when enabled): sn_add_comment / sn_add_work_note, sn_approve / sn_reject, sn_create_record / sn_update_record.
+   Always show the user exactly what will change and get their confirmation first.
+Tips: pass fields to sn_query and keep limit small. Use sn_aggregate for counts and averages. Use sn_whoami or
 javascript:gs.getUserID() in encoded queries for "me"/"my". Invalid field names in an encoded query are
 silently ignored by ServiceNow, so check names with sn_describe_table.`;
 
-const READ_TOOLS: RegisterTool[] = [
-  registerFindTables,
-  registerDescribeTable,
-  registerGetChoices,
-  registerQuery,
-  registerGetRecord,
-  registerAggregate,
-  registerWhoami,
-];
+export interface CreateServerOptions {
+  /** Metadata cache shared across requests; a fresh one is used when omitted. */
+  cache?: TtlCache;
+  /** Separates callers in the shared cache (a token hash in user mode). */
+  cacheNamespace?: string;
+  /** Receives per-call audit details, keyed by JSON-RPC request id. */
+  onCall?: AuditSink;
+}
 
-const WRITE_TOOLS: RegisterTool[] = [registerCreateRecord, registerUpdateRecord];
+export function createServer(sn: SnClient, config: ServerConfig, opts: CreateServerOptions = {}): McpServer {
+  const server = new McpServer({ name: "servicenow-mcp", version: VERSION }, { instructions: SERVER_INSTRUCTIONS });
+  const meta = makeMetadata(sn, opts.cache, opts.cacheNamespace);
+  const policy = makePolicy(config, meta);
+  const ctx: ToolContext = { sn, config, meta, policy, tool: makeToolRegistrar(server, opts.onCall) };
 
-export function createServer(sn: SnClient, config: Pick<Config, "readOnly" | "allowedTables">): McpServer {
-  const server = new McpServer(
-    { name: "servicenow-mcp", version: "0.1.0" },
-    { instructions: SERVER_INSTRUCTIONS },
-  );
-  const ctx: ToolContext = { sn, config, tables: makeTableGuard(config.allowedTables) };
+  const tools: RegisterTool[] = [
+    registerFindTables,
+    registerDescribeTable,
+    registerGetChoices,
+    registerQuery,
+    registerGetRecord,
+    registerAggregate,
+    registerWhoami,
+    registerGetJournal,
+  ];
+  // Purpose-built tools appear only when their table is allowed.
+  if (policy.canRead(KB_TABLE)) tools.push(registerSearchKnowledge);
+  if (policy.canRead(APPROVAL_TABLE)) tools.push(registerMyApprovals);
+  if (policy.canRead(CASE_TABLE) && policy.canRead(ACCOUNT_TABLE)) tools.push(registerCustomerQbr);
 
-  for (const register of READ_TOOLS) register(server, ctx);
-  if (!config.readOnly) for (const register of WRITE_TOOLS) register(server, ctx);
+  const writes = config.readOnly ? new Set() : config.writeTools;
+  if (writes.has("generic") && config.writableTables) tools.push(registerCreateRecord, registerUpdateRecord);
+  if (writes.has("comments")) tools.push(registerAddComment, registerAddWorkNote);
+  if (writes.has("approvals") && policy.canRead(APPROVAL_TABLE)) tools.push(registerApprove, registerReject);
 
+  for (const register of tools) register(ctx);
   return server;
 }

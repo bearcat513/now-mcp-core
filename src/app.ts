@@ -3,29 +3,49 @@ import { bearerAuth } from "hono/bearer-auth";
 import { bodyLimit } from "hono/body-limit";
 import { StreamableHTTPTransport } from "@hono/mcp";
 import type { Config } from "./config.ts";
-import { makeClient, type FetchFn } from "./servicenow.ts";
+import { makeClient, VERSION, type ClientOptions, type FetchFn } from "./servicenow.ts";
 import { createServer } from "./tools/index.ts";
-import { makeUserResolver, type ToolCallEvent } from "./audit.ts";
+import type { CallAudit } from "./tools/shared.ts";
+import { hashToken, makeUserResolver, type ToolCallEvent } from "./audit.ts";
+import { TtlCache } from "./cache.ts";
+import { makeRateLimiter } from "./rate-limit.ts";
 
 export interface AppDeps {
   /** fetch used for ServiceNow calls (tests pass a mock). */
   fetch?: FetchFn;
+  /** ServiceNow client options (tests shorten retry delays). */
+  client?: ClientOptions;
   /** Where audit lines go. Defaults to one JSON line on stdout. */
   log?: (event: ToolCallEvent) => void;
+  /** Clock for the rate limiter (tests). */
+  now?: () => number;
 }
+
+type ToolCallMessage = { id?: string | number; method: "tools/call"; params?: { name?: string; arguments?: Record<string, unknown> } };
+
+type Vars = {
+  /** tools/call messages in this request. */
+  calls: ToolCallMessage[];
+  /** Per-call details from the tool handlers, by JSON-RPC id. */
+  auditDetails: Map<string | number, CallAudit>;
+  /** Authorization header to use for ServiceNow. */
+  snAuth: string;
+};
 
 const defaultLog = (e: ToolCallEvent) => console.log(JSON.stringify(e));
 
 export function createApp(config: Config, deps: AppDeps = {}) {
   const fetchImpl = deps.fetch ?? fetch;
   const log = deps.log ?? defaultLog;
-  const clientFor = (authHeader: string) => makeClient(config.baseUrl, authHeader, fetchImpl);
+  const clientFor = (authHeader: string) => makeClient(config.baseUrl, authHeader, fetchImpl, deps.client);
   const resolveUser = makeUserResolver(clientFor);
+  const metadataCache = new TtlCache();
+  const limiter = config.rateLimitPerMinute > 0 ? makeRateLimiter(config.rateLimitPerMinute, deps.now) : null;
 
-  const app = new Hono();
+  const app = new Hono<{ Variables: Vars }>();
 
   app.get("/health", (c) =>
-    c.json({ ok: true, instance: config.baseUrl, authMode: config.authMode, readOnly: config.readOnly }),
+    c.json({ ok: true, version: VERSION, instance: config.baseUrl, authMode: config.authMode, readOnly: config.readOnly }),
   );
 
   app.use("/mcp", bodyLimit({ maxSize: 1024 * 1024 }));
@@ -39,9 +59,12 @@ export function createApp(config: Config, deps: AppDeps = {}) {
         rpc = await c.req.raw.clone().json();
       } catch {}
     }
-    await next();
+    const calls = (Array.isArray(rpc) ? rpc : [rpc]).filter((m: any) => m?.method === "tools/call") as ToolCallMessage[];
+    const details = new Map<string | number, CallAudit>();
+    c.set("calls", calls);
+    c.set("auditDetails", details);
 
-    const calls = (Array.isArray(rpc) ? rpc : [rpc]).filter((m: any) => m?.method === "tools/call") as any[];
+    await next();
     if (!calls.length) return;
 
     const ms = Date.now() - started;
@@ -65,15 +88,25 @@ export function createApp(config: Config, deps: AppDeps = {}) {
           : (config.serviceUser ?? "service");
       for (const call of calls) {
         const res = responses.find((r) => r?.id === call.id);
+        const d = call.id !== undefined ? details.get(call.id) : undefined;
+        const is_error = res ? Boolean(res.error || res.result?.isError) : status >= 400 ? true : undefined;
+        // No handler details means the call never reached a tool: refused here, or rejected by schema validation.
+        const error_kind =
+          d?.error_kind ??
+          (status === 429 ? "mcp_rate_limit" : status === 401 ? "unauthorized" : is_error ? "invalid_input" : undefined);
         log({
           ts: new Date().toISOString(),
           event: "tool_call",
           user_name,
           tool: call.params?.name,
-          table: call.params?.arguments?.table,
+          table: typeof call.params?.arguments?.table === "string" ? call.params.arguments.table : undefined,
           status,
-          is_error: res ? Boolean(res.error || res.result?.isError) : undefined,
-          ms,
+          is_error,
+          ...(error_kind && { error_kind }),
+          ...(d?.sn_status !== undefined && { sn_status: d.sn_status }),
+          ...(d?.sys_id && { sys_id: d.sys_id }),
+          ...(d?.fields && { fields: d.fields }),
+          ms: d?.ms ?? ms,
         });
       }
     })();
@@ -83,18 +116,40 @@ export function createApp(config: Config, deps: AppDeps = {}) {
     app.use("/mcp", bearerAuth({ token: config.mcpToken }));
   }
 
-  app.all("/mcp", async (c) => {
-    let authHeader = config.serviceAuthHeader ?? "";
+  // Authentication (user mode) and per-caller rate limiting.
+  app.use("/mcp", async (c, next) => {
+    const auth = c.req.header("authorization");
     if (config.authMode === "user") {
-      const auth = c.req.header("authorization");
       if (!auth?.startsWith("Bearer ") || auth.length <= "Bearer ".length) {
         return c.text("Unauthorized", 401, { "WWW-Authenticate": 'Bearer realm="servicenow-mcp"' });
       }
-      authHeader = auth; // the caller's ServiceNow token, forwarded as-is
+      c.set("snAuth", auth); // the caller's ServiceNow token, forwarded as-is
+    } else {
+      c.set("snAuth", config.serviceAuthHeader ?? "");
     }
 
-    // Stateless: a new server and transport per request; nothing survives between requests.
-    const server = createServer(clientFor(authHeader), config);
+    const calls = c.get("calls");
+    if (limiter && calls.length) {
+      const verdict = limiter.take(hashToken(auth ?? "anonymous"), calls.length);
+      if (!verdict.ok) {
+        const message = `Rate limit exceeded: at most ${config.rateLimitPerMinute} tool calls per minute. Try again in ${verdict.retryAfterSec}s.`;
+        return c.json({ jsonrpc: "2.0", id: calls[0]?.id ?? null, error: { code: -32000, message } }, 429, {
+          "Retry-After": String(verdict.retryAfterSec),
+        });
+      }
+    }
+    await next();
+  });
+
+  app.all("/mcp", async (c) => {
+    const snAuth = c.get("snAuth");
+    const details = c.get("auditDetails");
+    // Stateless: a new server and transport per request; only the metadata cache survives between requests.
+    const server = createServer(clientFor(snAuth), config, {
+      cache: metadataCache,
+      cacheNamespace: config.authMode === "user" ? hashToken(snAuth) : "service",
+      onCall: (id, d) => details.set(id, d),
+    });
     const transport = new StreamableHTTPTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     return transport.handleRequest(c);

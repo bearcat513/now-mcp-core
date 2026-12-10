@@ -1,5 +1,6 @@
 {
   "name": "servicenow-mcp",
+  "version": "0.2.0",
   "module": "index.ts",
   "type": "module",
   "private": true,
@@ -11,7 +12,7 @@
     "inspector": "bunx @modelcontextprotocol/inspector"
   },
   "devDependencies": {
-    "@types/bun": "latest"
+    "@types/bun": "1.4.5"
   },
   "peerDependencies": {
     "typescript": "^7"
@@ -20,6 +21,7 @@
     "@hono/mcp": "^0.4.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "hono": "^5.0.1",
+    "pptxgenjs": "^4.0.1",
     "zod": "^4.6.7"
   }
 }

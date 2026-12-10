@@ -1,8 +1,8 @@
-import { plainFieldName, run, tableHierarchy, tableName } from "../helpers.ts";
+import { plainFieldName, tableName } from "../helpers.ts";
 import { READ, type RegisterTool } from "./shared.ts";
 
-export const registerGetChoices: RegisterTool = (server, { sn, tables }) => {
-  server.registerTool(
+export const registerGetChoices: RegisterTool = ({ tool, sn, meta, policy }) => {
+  tool(
     "sn_get_choices",
     {
       title: "Get choice values",
@@ -11,25 +11,31 @@ export const registerGetChoices: RegisterTool = (server, { sn, tables }) => {
       inputSchema: { table: tableName, field: plainFieldName.describe("Field name, e.g. state") },
       annotations: READ,
     },
-    async ({ table, field }) =>
-      run(async () => {
-        tables.assert(table);
-        for (const t of await tableHierarchy(sn, table)) {
-          const rows: Array<Record<string, string>> = await sn("/api/now/table/sys_choice", {
-            params: {
-              sysparm_query: `name=${t}^element=${field}^inactive=false^ORDERBYsequence`,
-              sysparm_fields: "value,label",
-              sysparm_limit: 500,
-            },
-          });
-          if (rows.length) {
-            // sys_choice has one row per language; keep the first label per value.
-            const byValue = new Map<string, string>();
-            for (const r of rows) if (r.value !== undefined && !byValue.has(r.value)) byValue.set(r.value, r.label ?? "");
-            return { definedOn: t, choices: [...byValue].map(([value, label]) => ({ value, label })) };
+    async ({ table, field }) => {
+      policy.assertRead(table);
+      await policy.assertFields(table, [field]);
+      const language = await meta.userLanguage();
+      for (const t of await meta.hierarchy(table)) {
+        const rows: Array<Record<string, string>> = await sn("/api/now/table/sys_choice", {
+          params: {
+            sysparm_query: `name=${t}^element=${field}^inactive=false^ORDERBYsequence`,
+            sysparm_fields: "value,label,language",
+            sysparm_limit: 500,
+          },
+        });
+        if (rows.length) {
+          // sys_choice has one row per language: prefer the user's language, then English, then the first.
+          const best = new Map<string, { label: string; score: number }>();
+          for (const r of rows) {
+            if (r.value === undefined) continue;
+            const score = r.language === language ? 2 : r.language === "en" ? 1 : 0;
+            const cur = best.get(r.value);
+            if (!cur || score > cur.score) best.set(r.value, { label: r.label ?? "", score });
           }
+          return { definedOn: t, choices: [...best].map(([value, { label }]) => ({ value, label })) };
         }
-        return { definedOn: null, choices: [] };
-      }),
+      }
+      return { definedOn: null, choices: [] };
+    },
   );
 };

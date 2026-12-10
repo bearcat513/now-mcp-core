@@ -692,7 +692,7 @@ ContainerAppConsoleLogs_CL
 | where ContainerAppName_s == "ca-snow-mcp"
 | where Log_s has "\"event\":\"tool_call\""
 | extend j = parse_json(Log_s)
-| summarize calls = count(), errors = countif(toint(j.status) >= 400)
+| summarize calls = count(), errors = countif(tobool(j.is_error))  // status is the HTTP status: 200 even when a tool fails
     by user = tostring(j.user_name), tool = tostring(j.tool), table = tostring(j.table), bin(TimeGenerated, 1h)
 | order by calls desc
 ```
@@ -701,9 +701,9 @@ Suggested alerts:
 | Alert | Condition |
 |---|---|
 | Replica unhealthy / restarts | Container App restart count > 3 in 15 min |
-| Auth failures spike | `/mcp` 401s or ServiceNow `invalid_token` errors > N in 10 min |
+| Auth failures spike | `error_kind in ("auth", "unauthorized")` > N in 10 min (ServiceNow 401s and `/mcp` 401s) |
 | Unusual volume | Calls per user > N per hour |
-| ServiceNow 429s | Rate-limit responses from the instance |
+| ServiceNow 429s | `error_kind == "rate_limit"` (instance) or `"mcp_rate_limit"` (this server's `MCP_RATE_LIMIT`) |
 | `unresolved` users | `user_name == "unresolved"` (token valid for tools but `sn_whoami` lookup failing) |
 
 ### 11.2 Health probes

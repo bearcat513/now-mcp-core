@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Customer Health — All Accounts · Dec 2026</title>
+<style>
+  :root{
+    --ink:#1b2230; --muted:#5d6676; --faint:#8a93a3; --line:#e3e6ec; --bg:#f5f6f9; --card:#fff;
+    --good:#2e9e6b; --watch:#d99a1e; --risk:#d1495b; --quiet:#b8bfcc;
+    --p1:#b3261e; --p2:#e2683c; --p3:#f0b44c; --p4:#c9d1dc;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif}
+  .wrap{max-width:1180px;margin:0 auto;padding:40px 32px 56px}
+  header{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;border-bottom:3px solid var(--ink);padding-bottom:18px;margin-bottom:28px}
+  h1{font-size:40px;line-height:1.05;margin:0;letter-spacing:-.02em}
+  h1 span{color:var(--risk)}
+  .sub{color:var(--muted);margin-top:8px;max-width:640px}
+  .stamp{text-align:right;color:var(--muted);font-size:13px;white-space:nowrap}
+  .stamp b{display:block;color:var(--ink);font-size:15px}
+  h2{font-size:13px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin:0 0 14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px 24px}
+  .grid{display:grid;gap:20px}
+  .kpis{grid-template-columns:repeat(5,1fr);margin-bottom:20px}
+  .kpi .n{font-size:38px;font-weight:750;letter-spacing:-.02em;line-height:1}
+  .kpi .l{color:var(--muted);font-size:13px;margin-top:6px}
+  .kpi .d{font-size:12px;color:var(--faint);margin-top:4px}
+  .two{grid-template-columns:1.25fr 1fr;margin-bottom:20px}
+  /* distribution */
+  .dist{display:flex;height:46px;border-radius:10px;overflow:hidden;margin:6px 0 14px}
+  .dist div{display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:15px}
+  .legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13px;color:var(--muted)}
+  .legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+  .dots{display:grid;grid-template-columns:repeat(17,1fr);gap:7px;margin-top:20px}
+  .dot{aspect-ratio:1;border-radius:50%;position:relative}
+  .dot:hover::after{content:attr(data-t);position:absolute;bottom:115%;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;font-size:11px;padding:3px 7px;border-radius:5px;white-space:nowrap;z-index:2}
+  /* rank */
+  .row{display:grid;grid-template-columns:190px 1fr 38px;align-items:center;gap:10px;margin:5px 0;font-size:13px}
+  .row .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .bar{height:14px;background:#eef0f4;border-radius:7px;overflow:hidden;position:relative}
+  .bar span{display:block;height:100%;border-radius:7px}
+  .row .sc{text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+  .tag{font-size:10px;font-weight:700;color:#fff;background:var(--risk);border-radius:4px;padding:1px 5px;margin-left:6px;vertical-align:1px}
+  .tag.gray{background:var(--faint)}
+  /* risk cards */
+  .risks{grid-template-columns:repeat(4,1fr);margin-bottom:20px}
+  .risk{border-top:5px solid var(--risk)}
+  .risk .s{font-size:44px;font-weight:800;color:var(--risk);line-height:1}
+  .risk .s small{font-size:15px;color:var(--faint);font-weight:600}
+  .risk h3{margin:8px 0 10px;font-size:18px}
+  .risk ul{margin:0;padding:0;list-style:none;font-size:13px;color:var(--muted)}
+  .risk li{padding:4px 0;border-top:1px dashed var(--line)}
+  .risk li b{color:var(--ink)}
+  /* stacked priority */
+  .prow{display:grid;grid-template-columns:190px 1fr 34px;gap:10px;align-items:center;margin:6px 0;font-size:13px}
+  .stack{display:flex;height:18px;border-radius:4px;overflow:hidden;background:#f0f2f5}
+  .stack span{height:100%}
+  .prow .t{text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+  .callout{background:var(--ink);color:#fff;border-radius:14px;padding:22px 24px;display:flex;flex-direction:column;justify-content:center}
+  .callout .big{font-size:56px;font-weight:800;line-height:1;color:#ffb4bd}
+  .callout p{margin:10px 0 0;color:#d4d9e3}
+  .method{grid-template-columns:1fr 1fr;font-size:13px;color:var(--muted)}
+  .method code{background:#eef0f4;padding:1px 5px;border-radius:4px;color:var(--ink);font-size:12px}
+  .method ul{margin:6px 0 0;padding-left:18px}
+  footer{margin-top:22px;font-size:12px;color:var(--faint);text-align:center}
+  @media (max-width:900px){.kpis,.risks{grid-template-columns:repeat(2,1fr)}.two,.method{grid-template-columns:1fr}.dots{grid-template-columns:repeat(10,1fr)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div>
+    <h1>Customer Health: <span>4 accounts at risk</span></h1>
+    <div class="sub">All 34 named customer accounts, scored on open case load, SLA breaches, escalations and backlog age. One parent account, Boxeo, holds over a third of all open cases.</div>
+  </div>
+  <div class="stamp"><b>10 Dec 2026</b>Source: ServiceNow CSM<br>customer_account · sn_customerservice_case · task_sla</div>
+</header>
+
+<section class="grid kpis">
+  <div class="card kpi"><div class="n">34</div><div class="l">Named accounts</div><div class="d">+5 accounts with no name</div></div>
+  <div class="card kpi"><div class="n">85</div><div class="l">Open customer cases</div><div class="d">8 critical · 10 high</div></div>
+  <div class="card kpi"><div class="n" style="color:var(--risk)">58%</div><div class="l">Case SLAs breached</div><div class="d">57 of 98 case SLAs</div></div>
+  <div class="card kpi"><div class="n" style="color:var(--risk)">2</div><div class="l">Active escalations</div><div class="d">Avid Corp · Elegant Comms</div></div>
+  <div class="card kpi"><div class="n">87</div><div class="l">Median score, active accounts</div><div class="d">19 accounts with cases</div></div>
+</section>
+
+<section class="grid two">
+  <div class="card">
+    <h2>Health distribution · 34 accounts</h2>
+    <div class="dist" id="dist"></div>
+    <div class="legend">
+      <span><i style="background:var(--risk)"></i>At risk (&lt;60)</span>
+      <span><i style="background:var(--watch)"></i>Watch (60–79)</span>
+      <span><i style="background:var(--good)"></i>Healthy (80+)</span>
+      <span><i style="background:var(--quiet)"></i>No case activity</span>
+    </div>
+    <div class="dots" id="dots"></div>
+  </div>
+  <div class="callout">
+    <h2 style="color:#aab3c2">Concentration risk</h2>
+    <div class="big">41%</div>
+    <p>of open cases sit with the <b>Boxeo</b> family (35 of 85): 31 on the parent, including <b>4 critical</b> and <b>5 high</b>, with the oldest still open since <b>May 2016</b>.</p>
+  </div>
+</section>
+
+<h2 style="margin-top:8px">Accounts at risk</h2>
+<section class="grid risks" id="risks"></section>
+
+<section class="grid two">
+  <div class="card">
+    <h2>Health score · accounts with case activity</h2>
+    <div id="rank"></div>
+  </div>
+  <div class="card">
+    <h2>Open cases by priority</h2>
+    <div id="prio"></div>
+    <div class="legend" style="margin-top:14px">
+      <span><i style="background:var(--p1)"></i>Critical</span>
+      <span><i style="background:var(--p2)"></i>High</span>
+      <span><i style="background:var(--p3)"></i>Moderate</span>
+      <span><i style="background:var(--p4)"></i>Low</span>
+    </div>
+  </div>
+</section>
+
+<section class="grid method card">
+  <div>
+    <h2>How the score is calculated</h2>
+    Start at <b>100</b>, then subtract:
+    <ul>
+      <li>15 per open Critical case · 8 per High · 3 per Moderate · 1 per Low</li>
+      <li>6 per breached case SLA</li>
+      <li>20 if the account has an active escalation</li>
+      <li>10 if its oldest open case is over 12 months old</li>
+    </ul>
+    The score is clamped to 0–100. Accounts with no cases score 100 and are shown as "no case activity".
+  </div>
+  <div>
+    <h2>Data notes</h2>
+    <ul>
+      <li><code>account_health</code>, <code>total_acv</code>, tier and segment are <b>empty on every account</b>, so this score is derived from case data alone. Revenue weighting isn't possible yet.</li>
+      <li>Read access to the escalation table was denied. Escalations come from each account's <code>active_escalation</code> field.</li>
+      <li>"Advances Super Computing" is marked <b>inactive</b> but still has 7 open cases.</li>
+      <li>5 accounts have no name and are left out of the scoring. 61 cases have no account.</li>
+    </ul>
+  </div>
+</section>
+
+<footer>Generated from live ServiceNow data on 10 Dec 2026 · Score is a heuristic for triage, not a contractual metric</footer>
+</div>
+
+<script>
+// name, P1, P2, P3, P4 open, SLA breaches, escalation, oldest open case >12 months, account inactive
+const A = [
+  ["Boxeo",4,5,7,15,7,0,1,0],
+  ["Advanced Routing Components",1,1,2,4,4,0,1,0],
+  ["Advances Super Computing",0,0,0,7,0,0,1,1],
+  ["Avid Corporation",0,0,2,3,6,1,1,0],
+  ["Elegant Communications",1,2,0,1,3,1,1,0],
+  ["Unity System",0,0,0,4,5,0,0,0],
+  ["Advanced Super Routing",0,1,0,2,1,0,1,0],
+  ["Boxeo USA",0,0,0,3,0,0,0,0],
+  ["Diagonal Inc.",1,0,0,2,2,0,0,0],
+  ["Graham Group",0,0,0,3,0,0,0,0],
+  ["Dietrich, Gleichner and Moen",0,0,0,2,0,0,0,0],
+  ["Spark Technologies",1,1,0,0,0,0,1,0],
+  ["Boxeo EMEA",0,0,0,1,0,0,0,0],
+  ["Cambrian",0,0,0,1,0,0,0,0],
+  ["Dickens - Herzog",0,0,0,1,0,0,0,0],
+  ["Dickinson - Bernier",0,0,0,1,2,0,0,0],
+  ["Funk, Klocko and Green",0,0,0,1,0,0,0,0],
+  ["In and Out routing",0,0,0,1,0,0,0,0],
+  ["KNow Technologies",0,0,0,1,2,0,0,0],
+];
+const QUIET = ["Boxeo APAC","Boxeo Canada","Boxeo France","Boxeo Germany","Contoso Logistics","Epi Networks","Fabrikam Energy","Gutkowski, Gutkowski and Muller","Kertzmann and Sons","Lindgren - Marvin","Littel - Hahn","Macejkovic - Howe","Northwind Health","Tom Tom Networks","Vector Solutions"];
+const OLDEST = {"Boxeo":"May 2016","Advanced Routing Components":"Aug 2018","Avid Corporation":"Feb 2019","Elegant Communications":"Oct 2025"};
+
+const score = a => Math.max(0, Math.min(100, 100 - 15*a[1] - 8*a[2] - 3*a[3] - a[4] - 6*a[5] - 20*a[6] - 10*a[7]));
+const band = s => s < 60 ? "risk" : s < 80 ? "watch" : "good";
+const color = b => `var(--${b})`;
+const rows = A.map(a => ({n:a[0], p:a.slice(1,5), br:a[5], esc:a[6], old:a[7], inactive:a[8], open:a[1]+a[2]+a[3]+a[4], s:score(a)}))
+              .sort((x,y) => x.s - y.s || y.open - x.open);
+
+// distribution
+const cnt = {risk:0, watch:0, good:0};
+rows.forEach(r => cnt[band(r.s)]++);
+const total = rows.length + QUIET.length;
+const seg = [["risk",cnt.risk],["watch",cnt.watch],["good",cnt.good],["quiet",QUIET.length]];
+document.getElementById("dist").innerHTML = seg.map(([b,c]) =>
+  `<div style="flex:${c};background:${color(b)}">${c}</div>`).join("");
+document.getElementById("dots").innerHTML =
+  rows.map(r => `<div class="dot" style="background:${color(band(r.s))}" data-t="${r.n} · ${r.s}"></div>`).join("") +
+  QUIET.map(n => `<div class="dot" style="background:var(--quiet)" data-t="${n} · no cases"></div>`).join("");
+
+// risk cards
+document.getElementById("risks").innerHTML = rows.filter(r => band(r.s) === "risk").map(r => `
+  <div class="card risk">
+    <div class="s">${r.s}<small> / 100</small></div>
+    <h3>${r.n}</h3>
+    <ul>
+      <li><b>${r.open}</b> open cases · <b>${r.p[0]}</b> critical, <b>${r.p[1]}</b> high</li>
+      <li><b>${r.br}</b> breached SLAs</li>
+      <li>${r.esc ? '<b style="color:var(--risk)">Active escalation</b>' : 'No active escalation'}</li>
+      <li>Oldest open case: <b>${OLDEST[r.n] || "—"}</b></li>
+    </ul>
+  </div>`).join("");
+
+// ranked bars
+document.getElementById("rank").innerHTML = rows.map(r => `
+  <div class="row">
+    <div class="nm" title="${r.n}">${r.n}${r.esc ? '<span class="tag">ESC</span>' : ''}${r.inactive ? '<span class="tag gray">INACTIVE</span>' : ''}</div>
+    <div class="bar"><span style="width:${Math.max(r.s,1.5)}%;background:${color(band(r.s))}"></span></div>
+    <div class="sc" style="color:${color(band(r.s))}">${r.s}</div>
+  </div>`).join("");
+
+// priority stacks (top accounts by open volume)
+const top = [...rows].sort((x,y) => y.open - x.open).slice(0, 10);
+const max = top[0].open;
+const pc = ["--p1","--p2","--p3","--p4"];
+document.getElementById("prio").innerHTML = top.map(r => `
+  <div class="prow">
+    <div class="nm" title="${r.n}" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${r.n}</div>
+    <div class="stack" style="width:${r.open/max*100}%">${r.p.map((v,i) => v ? `<span style="flex:${v};background:var(${pc[i]})" title="${v}"></span>` : "").join("")}</div>
+    <div class="t">${r.open}</div>
+  </div>`).join("");
+</script>
+</body>
+</html>

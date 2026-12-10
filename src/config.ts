@@ -1,4 +1,9 @@
+import { parseFieldRules, parseTablePatterns, type FieldRule, type TablePatterns } from "./patterns.ts";
+
 export type AuthMode = "service" | "user";
+
+export const WRITE_TOOL_GROUPS = ["generic", "comments", "approvals"] as const;
+export type WriteToolGroup = (typeof WRITE_TOOL_GROUPS)[number];
 
 export interface Config {
   /** e.g. https://dev12345.service-now.com (no trailing slash) */
@@ -10,10 +15,22 @@ export interface Config {
   serviceUser: string | null;
   readOnly: boolean;
   /** null = every table the caller can read (not recommended). */
-  allowedTables: ReadonlySet<string> | null;
+  allowedTables: TablePatterns | null;
+  /** Always blocked, even if the allowlist matches. */
+  deniedTables: TablePatterns | null;
+  /** Tables the generic sn_create_record / sn_update_record may write. null = none. */
+  writableTables: TablePatterns | null;
+  /** Fields never returned, queried or written. */
+  deniedFields: readonly FieldRule[];
+  /** Write tool groups to register; always empty when readOnly. */
+  writeTools: ReadonlySet<WriteToolGroup>;
+  /** Tool calls per minute per caller (token); 0 = no limit. */
+  rateLimitPerMinute: number;
   /** Optional shared bearer token for /mcp (service mode only). */
   mcpToken: string | null;
   port: number;
+  /** Problems worth logging at startup that don't stop the server. */
+  warnings: readonly string[];
 }
 
 type Env = Record<string, string | undefined>;
@@ -54,6 +71,25 @@ function parseBool(name: string, value: string | undefined, fallback: boolean): 
   }
 }
 
+function parseInteger(name: string, value: string | undefined, fallback: number, min: number, max: number): number {
+  const n = Number(value ?? fallback);
+  if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${name} "${value}" is invalid`);
+  return n;
+}
+
+function parseWriteTools(raw: string | undefined): Set<WriteToolGroup> {
+  const list = (raw ?? "generic")
+    .split(",")
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+  for (const t of list) {
+    if (!(WRITE_TOOL_GROUPS as readonly string[]).includes(t)) {
+      throw new Error(`SN_WRITE_TOOLS: "${t}" is not one of ${WRITE_TOOL_GROUPS.join(", ")}`);
+    }
+  }
+  return new Set(list as WriteToolGroup[]);
+}
+
 export function loadConfig(env: Env): Config {
   const instance = clean(env.SN_INSTANCE);
   if (!instance) throw new Error("SN_INSTANCE is required");
@@ -79,22 +115,47 @@ export function loadConfig(env: Env): Config {
     throw new Error("MCP_TOKEN cannot be used with SN_AUTH_MODE=user (both use the Authorization header)");
   }
 
-  const tables = (env.SN_ALLOWED_TABLES ?? "")
-    .split(",")
-    .map((t) => t.trim().toLowerCase())
-    .filter(Boolean);
+  const readOnly = parseBool("SN_READ_ONLY", clean(env.SN_READ_ONLY), true);
+  const allowedTables = parseTablePatterns("SN_ALLOWED_TABLES", env.SN_ALLOWED_TABLES);
+  const deniedTables = parseTablePatterns("SN_DENIED_TABLES", env.SN_DENIED_TABLES);
+  const writableTables = parseTablePatterns("SN_WRITABLE_TABLES", env.SN_WRITABLE_TABLES);
+  const deniedFields = parseFieldRules("SN_DENIED_FIELDS", env.SN_DENIED_FIELDS);
+  const writeToolsRaw = clean(env.SN_WRITE_TOOLS);
+  const writeTools = readOnly ? new Set<WriteToolGroup>() : parseWriteTools(writeToolsRaw);
+  if (readOnly && writeToolsRaw) parseWriteTools(writeToolsRaw); // still reject typos
 
-  const port = Number(clean(env.PORT) ?? 3000);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`PORT "${env.PORT}" is invalid`);
+  const warnings: string[] = [];
+  if (!allowedTables) {
+    warnings.push("SN_ALLOWED_TABLES is not set; every table the caller can read is exposed");
+  }
+  if (readOnly && writeToolsRaw) {
+    warnings.push("SN_WRITE_TOOLS is ignored because SN_READ_ONLY is true");
+  }
+  if (writeTools.has("generic") && !writableTables) {
+    warnings.push(
+      "Generic writes are on but SN_WRITABLE_TABLES is empty, so sn_create_record and sn_update_record are not registered",
+    );
+  }
+  for (const t of writableTables?.exact ?? []) {
+    if ((allowedTables && !allowedTables.matches(t)) || deniedTables?.matches(t)) {
+      warnings.push(`SN_WRITABLE_TABLES lists "${t}", which SN_ALLOWED_TABLES/SN_DENIED_TABLES don't allow, so it can't be written`);
+    }
+  }
 
   return {
     baseUrl,
     authMode,
     serviceAuthHeader,
     serviceUser: authMode === "service" ? (snUser && !snToken ? snUser : "sn_token") : null,
-    readOnly: parseBool("SN_READ_ONLY", clean(env.SN_READ_ONLY), true),
-    allowedTables: tables.length ? new Set(tables) : null,
+    readOnly,
+    allowedTables,
+    deniedTables,
+    writableTables,
+    deniedFields,
+    writeTools,
+    rateLimitPerMinute: parseInteger("MCP_RATE_LIMIT", clean(env.MCP_RATE_LIMIT), 120, 0, 100_000),
     mcpToken,
-    port,
+    port: parseInteger("PORT", clean(env.PORT), 3000, 1, 65535),
+    warnings,
   };
 }

@@ -1,57 +1,59 @@
-import { run, tableHierarchy, tableName } from "../helpers.ts";
+import { z } from "zod";
+import { tableName } from "../helpers.ts";
 import { READ, type RegisterTool } from "./shared.ts";
 
-type DictRow = {
-  name: string;
-  element: string;
-  column_label: string;
-  "internal_type.name": string;
-  "reference.name": string;
-  mandatory: string;
-  read_only: string;
-};
-
-export const registerDescribeTable: RegisterTool = (server, { sn, tables }) => {
-  server.registerTool(
+export const registerDescribeTable: RegisterTool = ({ tool, meta, policy }) => {
+  tool(
     "sn_describe_table",
     {
       title: "Describe a ServiceNow table",
       description:
-        "List a table's fields, including inherited ones (e.g. incident -> task). Returns { table, hierarchy, fields: [{ name, label, type, reference?, mandatory?, read_only?, definedOn }] }.",
-      inputSchema: { table: tableName },
+        "List a table's fields, including inherited ones (e.g. incident -> task). Use search/types to narrow big tables. " +
+        "Returns { table, hierarchy, total, fields: [{ name, label, type, reference?, mandatory?, read_only?, definedOn }] }.",
+      inputSchema: {
+        table: tableName,
+        search: z
+          .string()
+          .max(80)
+          .optional()
+          .describe("Only fields whose name or label contains this text (case-insensitive), e.g. resolution"),
+        include_inherited: z.boolean().default(true).describe("false = only fields defined on this table itself"),
+        types: z
+          .array(z.string().regex(/^[a-z0-9_]{1,40}$/))
+          .max(10)
+          .optional()
+          .describe("Only these field types, e.g. [\"reference\", \"glide_date_time\"]"),
+      },
       annotations: READ,
     },
-    async ({ table }) =>
-      run(async () => {
-        tables.assert(table);
-        const hierarchy = await tableHierarchy(sn, table);
-        const rows: DictRow[] = await sn("/api/now/table/sys_dictionary", {
-          params: {
-            sysparm_query: `nameIN${hierarchy.join(",")}^elementISNOTEMPTY^internal_type!=collection`,
-            sysparm_fields: "name,element,column_label,internal_type.name,reference.name,mandatory,read_only",
-            sysparm_limit: 2000,
-          },
+    async ({ table, search, include_inherited, types }) => {
+      policy.assertRead(table);
+      const info = await meta.fields(table);
+      const needle = search?.toLowerCase();
+      const fields = [];
+      for (const f of info.fields.values()) {
+        if (!include_inherited && f.definedOn !== table) continue;
+        if (types?.length && !types.includes(f.type)) continue;
+        if (needle && !f.name.toLowerCase().includes(needle) && !f.label?.toLowerCase().includes(needle)) continue;
+        if (await policy.isFieldDenied(table, f.name)) continue;
+        fields.push({
+          name: f.name,
+          label: f.label,
+          type: f.type,
+          ...(f.reference && { reference: f.reference }),
+          ...(f.mandatory && { mandatory: true }),
+          ...(f.read_only && { read_only: true }),
+          definedOn: f.definedOn,
         });
-        // A field defined on a child table overrides the parent's definition.
-        const rank = (t: string) => hierarchy.indexOf(t);
-        rows.sort((a, b) => rank(a.name) - rank(b.name));
-        const seen = new Set<string>();
-        const fields = [];
-        for (const r of rows) {
-          if (seen.has(r.element)) continue;
-          seen.add(r.element);
-          fields.push({
-            name: r.element,
-            label: r.column_label,
-            type: r["internal_type.name"],
-            ...(r["reference.name"] && { reference: r["reference.name"] }),
-            ...(r.mandatory === "true" && { mandatory: true }),
-            ...(r.read_only === "true" && { read_only: true }),
-            definedOn: r.name,
-          });
-        }
-        fields.sort((a, b) => a.name.localeCompare(b.name));
-        return { table, hierarchy, fields };
-      }),
+      }
+      fields.sort((a, b) => a.name.localeCompare(b.name));
+      return {
+        table,
+        hierarchy: info.hierarchy,
+        total: fields.length,
+        ...(info.truncated && { truncated: true, note: "The dictionary has more fields than were read; use search to narrow." }),
+        fields,
+      };
+    },
   );
 };
