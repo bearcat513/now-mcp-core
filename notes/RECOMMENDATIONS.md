@@ -12,7 +12,9 @@ Suggested changes to the existing server and new features to add, based on a rev
 
 ## Status (2026-12-10, v0.2.0)
 
-All P0 and P1 items are done. A few cheap P2/P3 items were done along the way: A4, A6, C4, Q3, Q4, R2, G3, D3 and V3. 101 tests pass, and the read tools were checked against the dev PDI.
+All P0 and P1 items are done. A few cheap P2/P3 items were done along the way: A4, A6, C4, Q3, Q4, R2, G3, D3 and V3. Since then, process-area **profiles** (§1.7, F1) and a QBR deck tool (`sn_customer_qbr`, not in the original list) have shipped, and a [Coolify deployment guide](coolify_deployment.md) was added. 140 tests pass, `bun check` is clean, and the read tools were checked against the dev PDI.
+
+Open: every earlier P0 and P1 item is closed. One new P1 turned up in this review: F2 (sample QBR decks are committed to git). The remaining work is P2/P3; see [Suggested order](#suggested-order).
 
 Decisions made while implementing:
 - **S1**: every dot-walk hop is resolved through `sys_dictionary` (cached) and must land on an allowed table. Checks run only when some table or field restriction is configured, so an unrestricted server makes no extra calls. Without read access to `sys_dictionary`, dot-walked fields are refused (fail closed). `RLQUERY` is refused while restrictions are set.
@@ -20,6 +22,7 @@ Decisions made while implementing:
 - **W1/W2**: a new `SN_WRITE_TOOLS` (`generic`, `comments`, `approvals`; default `generic`) picks the write groups. `SN_READ_ONLY=false` is still the master switch. Comment and approval tools don't need `SN_WRITABLE_TABLES`. Comments only work on `task` tables, and approvals only on the user's own pending ones.
 - **N1** is folded into `sn_get_record`, which takes `number` and infers the table from `sys_number`, with a built-in prefix map as fallback. The model has one less tool to choose between.
 - **N2** uses the Knowledge Management API and falls back to a `123TEXTQUERY321` table search on 400/403/404. The dev PDI doesn't have the KM API plugin, so only the fallback has been checked live. The KM response mapping is covered by a mocked test only.
+- **F1 profiles**: each process area (`itsm`, `esc`, `csm`, `cmdb`) is served at `/mcp/<name>` with its own tools, tables and instructions, for one Copilot Studio agent per area. A profile can only narrow the env config. The 20-tool cap per profile is enforced by a test. Audit lines carry `profile`.
 - **A2**: tool handlers report `error_kind`, `sn_status`, per-call `ms` and write details to the audit middleware in memory, keyed by JSON-RPC id. Nothing extra goes to the client.
 
 Partly done (◐):
@@ -137,6 +140,19 @@ Partly done (◐):
 | K5 | P2 | **CI.** A GitHub Actions workflow running `bun check`, `bun test` and `docker build` on every PR. |
 | K6 ◐ | P3 | **Docs.** Fix the guide's §11.1 KQL (A1), document `glide.invalid_query.returns_no_rows` (S6), and add a CHANGELOG once tagged releases begin. |
 
+### 1.7 Profiles and repo hygiene (`src/profiles.ts`, `notes/`)
+
+| # | Pri | Recommendation |
+|---|---|---|
+| F1 ✅ | P1 | **Process-area profiles.** `/mcp/itsm`, `/mcp/esc`, `/mcp/csm`, `/mcp/cmdb`, plus `/mcp` for everything. Each has ≤ 20 tools, a narrower table allowlist and its own server instructions. Selected with `MCP_PROFILES`. |
+| F2 | P1 | **Sample QBR decks are in git.** `notes/*.pptx` (three files) are generated from instance data. Even from a PDI, account names and case figures in a repo get copied around. Move them out of git (and out of history if the repo is ever shared), and add `notes/*.pptx` to `.gitignore`. |
+| F3 ✅ | P1 | **README link.** The README pointed at `RECOMMENDATIONS.md` in the repo root; it lives in `notes/`. Fixed, and the README now has a status section and the Coolify guide. |
+| F4 | P2 | **Audit the table for number lookups.** The audit line's `table` comes from the `table` argument only, so `sn_get_record` by number (the most common call) and `sn_customer_qbr` log no table. Have the handler report the resolved table in `CallAudit`, like `sys_id`. |
+| F5 | P2 | **Profiles from config.** Profiles are hard-coded in `src/profiles.ts`, so a new area (HR, SecOps, ITOM) or a different table set needs a code change and a release. Allow extra or overriding profiles from a JSON file (`MCP_PROFILES_FILE`), validated at startup with the same rules and the 20-tool test logic. |
+| F6 | P2 | **Per-profile rate limit.** All profiles share one rate-limit bucket per caller. A chatty CMDB agent can starve the ESC agent for the same user. Key the bucket by `profile + token` (or allow `rateLimit` per profile). |
+| F7 | P2 | **`sn_find_tables` in more profiles.** Only `cmdb` and `default` get it. ITSM and CSM instances often have custom task tables (`u_*`, scoped `x_*`); without it the model guesses table names. Add it to `itsm` and `csm`, still within the allowlist. |
+| F8 | P3 | **Per-profile eval set.** Each profile's instructions steer tool choice. Extend X4 with a few questions per profile so a change to `COMMON_TIPS` or a profile's instructions can't silently break another. |
+
 ---
 
 ## Part 2: New features
@@ -153,7 +169,7 @@ Ordered roughly by value to a Copilot user. Read tools come first; write tools f
 | N4 ✅ | **P1** | **`sn_my_approvals`** | Pending approvals for the current user (`sysapproval_approver`, `approver=me`, `state=requested`) with a summary of the item being approved. High-value Teams use case; pairs with W2. |
 | N5 | P2 | **`sn_text_search`** | Keyword search across one or more allowed tables with `123TEXTQUERY321=` (Zing). Useful when the user doesn't know a number ("the ticket about the printer on floor 3"). |
 | N6 | P2 | **`sn_list_attachments`** | Attachment metadata for a record (`/api/now/attachment?sysparm_query=table_sys_id=<id>`), with an optional text download for small `text/*` files under a size cap. |
-| N7 | P2 | **`sn_get_related`** | Related records for a record: child tasks (`parent=<sys_id>`), affected CIs (`task_ci`) and, for CIs, relationships through the CMDB Instance API (`/api/now/cmdb/instance/{class}/{sys_id}`). Answers "what does this server depend on?" and "what else is affected?". |
+| N7 | P2 | **`sn_get_related`** | Related records for a record: child tasks (`parent=<sys_id>`), affected CIs (`task_ci`) and, for CIs, relationships through the CMDB Instance API (`/api/now/cmdb/instance/{class}/{sys_id}`). Answers "what does this server depend on?" and "what else is affected?". The `cmdb` profile currently tells the model to query `cmdb_rel_ci` by hand; this would replace that. |
 | N8 | P2 | **`sn_catalog_search`** | Search Service Catalog items through `/api/sn_sc/servicecatalog/items`, respecting catalog user criteria, and return each item's variables. First step towards ordering (W5). |
 | N9 ◐ | P2 | **Metadata cache** | Per-replica LRU with TTL for `tableHierarchy`, dictionary rows, choices and `sys_number`. `sn_describe_table` and `sn_get_choices` currently make up to 10 sequential calls just to walk the hierarchy. Key the cache by token hash in user mode (or share it only for non-sensitive metadata such as hierarchy), so one user can't learn about tables they can't read. S1, S6 and U1 also depend on this. |
 | N10 | P3 | **MCP resources and prompts** | Resources: table schema and choice lists (`servicenow://schema/{table}`), per guide §17.2. Prompts: "Summarize my open incidents", "Draft a change summary for CHG…". Useful for desktop clients; Copilot Studio mainly uses tools. |
@@ -183,5 +199,9 @@ Ordered roughly by value to a Copilot user. Read tools come first; write tools f
 
 1. ~~**Before widening the pilot (P0):** S1 dot-walk bypass, A1 audit and KQL fix.~~ Done.
 2. ~~**Quick wins (P1):** A2, C1, C2, S2–S5, Q1, R1/N1, G1, D1, H1, M1, U1, U2, V1, K1, N2, N3, N4.~~ Done.
-3. **Writes, carefully:** ~~S5, W1, W2~~ are done. Next: U3 preview, then W3/W4.
-4. **Next:** S6 (cheap now that the dictionary is cached), finish the ◐ items, guide Appendix A, K5 CI, then the remaining P2 items, and the P3 client-support work as other clients come into scope.
+3. ~~**Profiles:** F1.~~ Done.
+4. **Now (small, P1):** F2 remove the sample decks from git. ~~F3~~ done.
+5. **Operability before a wider pilot (P2):** K5 CI, V4 graceful shutdown (Container Apps and Coolify both do rolling replacements), C3 `SN_TIMEOUT_MS`, K2 Dockerfile `HEALTHCHECK` (the Coolify guide already suggests one), V5 trim `/health`, F4 table in audit lines, A5 correlation ID.
+6. **Answer quality (P2):** S6 unknown query fields (cheap now that the dictionary is cached), G2 group cap, D2/H2 choice metadata, F7, N7 `sn_get_related` for the `cmdb` profile.
+7. **Writes, carefully:** ~~S5, W1, W2~~ are done. Next: U3 preview, then W3/W4.
+8. **Later:** finish the ◐ items, guide Appendix A (still the original seven tools; now 17), F5/F6 profile config, then the P3 client-support work (X2 OAuth discovery, X3 stdio) as other clients come into scope.

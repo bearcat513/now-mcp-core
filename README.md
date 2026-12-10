@@ -2,7 +2,15 @@
 
 A small ServiceNow MCP server (Bun + Hono + the official MCP TypeScript SDK) that Microsoft 365 Copilot uses through a Copilot Studio agent. It forwards each caller's own ServiceNow OAuth token, so every call runs as the real user under ServiceNow ACLs. The server stores no tokens or sessions; the only state it keeps is a short-lived, per-caller cache of table metadata.
 
-The full plan (ServiceNow OAuth, Azure Container Apps, Copilot Studio) is in [`notes/`](notes/Custom__ServiceNow-MCP-Copilot-Azure-Implementation-Guide.md). This repo covers Phase 0, the server itself. [`RECOMMENDATIONS.md`](RECOMMENDATIONS.md) tracks what has been improved and what's next.
+The full plan (ServiceNow OAuth, Azure Container Apps, Copilot Studio) is in [`notes/`](notes/Custom__ServiceNow-MCP-Copilot-Azure-Implementation-Guide.md). This repo covers Phase 0, the server itself. [`notes/RECOMMENDATIONS.md`](notes/RECOMMENDATIONS.md) tracks what has been improved and what's next.
+
+## Status
+
+**v0.2.0** (2026-12-10). 17 tools, served as one endpoint or as process-area [profiles](#profiles) (`itsm`, `esc`, `csm`, `cmdb`). 140 tests pass and `bun check` is clean. The read tools have been checked against a dev PDI.
+
+- **Done:** every P0 and P1 item in the recommendations (dot-walk and field restrictions, `javascript:` allowlist, write allowlists, retries, actionable errors, per-caller rate limit, audit with `error_kind`), plus knowledge search, journals, approvals, the customer QBR deck and per-profile endpoints.
+- **Deployment guides:** [Azure Container Apps](notes/Custom__ServiceNow-MCP-Copilot-Azure-Implementation-Guide.md) (the main plan) and [Coolify](notes/coolify_deployment.md) (self-hosted).
+- **Next:** CI, graceful shutdown, a configurable ServiceNow timeout, a warning for unknown fields in encoded queries, update previews, and narrow write tools (resolve, assign). See [Suggested order](notes/RECOMMENDATIONS.md#suggested-order).
 
 ## Quick start
 
@@ -29,11 +37,13 @@ To use it from Claude Code: `claude mcp add --transport http servicenow http://l
 | `src/policy.ts` | Table/field access rules, dot-walk checks, encoded-query parsing, `javascript:` allowlist |
 | `src/cache.ts` | TTL + LRU promise cache |
 | `src/helpers.ts` | Zod identifier schemas, error classification, default fields, `tableHierarchy()` |
+| `src/qbr.ts`, `src/qbr-deck.ts` | QBR period math, data shape and talking points; the .pptx builder (`pptxgenjs`) |
 | `src/tools/` | `index.ts` has `createServer()`; one file per tool or tool family; `shared.ts` has the tool wrapper and record lookup |
 | `src/audit.ts` | Token-hash → user_name resolver and the audit line type |
 | `src/rate-limit.ts` | Per-caller token bucket |
 | `src/app.ts` | Hono app: `/health`, audit, auth, rate limit, stateless `/mcp` and `/mcp/<profile>` |
 | `test/` | `bun test` suites against a mocked ServiceNow |
+| `notes/` | Implementation guide, Coolify guide, recommendations, sample QBR output. Not copied into the image. |
 
 ## Configuration
 
