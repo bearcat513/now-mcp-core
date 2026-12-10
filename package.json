@@ -1,0 +1,25 @@
+{
+  "name": "servicenow-mcp",
+  "module": "index.ts",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "bun --hot index.ts",
+    "start": "bun index.ts",
+    "test": "bun test",
+    "typecheck": "bun check",
+    "inspector": "bunx @modelcontextprotocol/inspector"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^7"
+  },
+  "dependencies": {
+    "@hono/mcp": "^0.4.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "hono": "^5.0.1",
+    "zod": "^4.6.7"
+  }
+}
