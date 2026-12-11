@@ -14,7 +14,7 @@ Suggested changes to the existing server and new features to add, based on a rev
 
 All P0 and P1 items are done. A few cheap P2/P3 items were done along the way: A4, A6, C4, Q3, Q4, R2, G3, D3 and V3. Since then, process-area **profiles** (§1.7, F1) and a QBR deck tool (`sn_customer_qbr`, not in the original list) have shipped, and a [Coolify deployment guide](coolify_deployment.md) was added. 140 tests pass, `bun check` is clean, and the read tools were checked against the dev PDI.
 
-Open: every earlier P0 and P1 item is closed. One new P1 turned up in this review: F2 (sample QBR decks are committed to git). The remaining work is P2/P3; see [Suggested order](#suggested-order).
+Open: every earlier P0 and P1 item is closed. One new P1 turned up in this review: F2 (sample QBR decks and a customer-health infographic are committed to git). The remaining work is P2/P3; see [Suggested order](#suggested-order).
 
 Decisions made while implementing:
 - **S1**: every dot-walk hop is resolved through `sys_dictionary` (cached) and must land on an allowed table. Checks run only when some table or field restriction is configured, so an unrestricted server makes no extra calls. Without read access to `sys_dictionary`, dot-walked fields are refused (fail closed). `RLQUERY` is refused while restrictions are set.
@@ -54,7 +54,7 @@ Partly done (◐):
 |---|---|---|
 | C1 ✅ | P1 | **Retry 429 and 503 with backoff.** Honor `Retry-After` (capped at a few seconds), retry GETs only, at most 2 attempts. ServiceNow's inbound REST rate limits are recommended in the guide, so 429s will happen. |
 | C2 ✅ | P1 | **Actionable error messages.** Map statuses to hints the model can act on: 401 → "the user's ServiceNow sign-in has expired; ask them to reconnect", 403 → "the user's roles/ACLs don't allow this", 404 → "no such record or table", 429 → "rate limited; try again shortly". The model currently sees only the raw ServiceNow text. |
-| C3 | P2 | **Configurable timeout.** `TIMEOUT_MS` is hard-coded at 30 s (`src/servicenow.ts:24`). Add `SN_TIMEOUT_MS` and keep it below Copilot Studio's own tool timeout ⚠️ so the user gets a clear error instead of a generic failure. |
+| C3 | P2 | **Configurable timeout.** The client already takes a `timeoutMs` option, but nothing sets it, so every call uses `DEFAULT_TIMEOUT_MS` (30 s, `src/servicenow.ts:51`). Add `SN_TIMEOUT_MS` in `src/config.ts`, pass it through, and keep it below Copilot Studio's own tool timeout ⚠️ so the user gets a clear error instead of a generic failure. |
 | C4 ✅ | P2 | **Identify the traffic.** Send a `User-Agent: servicenow-mcp/<version>` header so the MCP traffic is easy to filter in the ServiceNow transaction log and in REST rate-limit rules. |
 | C5 | P3 | **Expose response headers.** The client returns only `result`, so `X-Total-Count` is lost. Return it (optionally) so `sn_query` can report a real total (see Q2). |
 
@@ -126,7 +126,7 @@ Partly done (◐):
 | V2 | P2 | **Disable individual tools.** `SN_DISABLED_TOOLS=sn_find_tables,sn_describe_table`. Copilot Studio can turn tools off too, but other clients can't. |
 | V3 ✅ | P2 | **Version from `package.json`.** `version: "0.1.0"` is hard-coded (`src/tools/index.ts:41`). Read it from `package.json` and show it in `/health` and the startup log. |
 | V4 | P2 | **Graceful shutdown.** Handle `SIGTERM` with `server.stop()` so in-flight ServiceNow calls finish when Container Apps replaces a revision. |
-| V5 | P3 | **`/health` says less.** It returns the instance URL and modes to anyone (`src/app.ts:28`). Return `{ ok, version }` publicly and put the details behind `MCP_TOKEN` or a separate `/ready` probe. |
+| V5 | P3 | **`/health` says less.** It returns the instance URL and modes to anyone (`src/app.ts:60`), now including each profile's tool list. Return `{ ok, version }` publicly and put the details behind `MCP_TOKEN` or a separate `/ready` probe. |
 | V6 | P3 | **Structured tool output.** Add `outputSchema` and return `structuredContent` next to the text, for clients that support MCP structured results ⚠️. |
 
 ### 1.6 Packaging, tests and docs
@@ -145,7 +145,7 @@ Partly done (◐):
 | # | Pri | Recommendation |
 |---|---|---|
 | F1 ✅ | P1 | **Process-area profiles.** `/mcp/itsm`, `/mcp/esc`, `/mcp/csm`, `/mcp/cmdb`, plus `/mcp` for everything. Each has ≤ 20 tools, a narrower table allowlist and its own server instructions. Selected with `MCP_PROFILES`. |
-| F2 | P1 | **Sample QBR decks are in git.** `notes/*.pptx` (three files) are generated from instance data. Even from a PDI, account names and case figures in a repo get copied around. Move them out of git (and out of history if the repo is ever shared), and add `notes/*.pptx` to `.gitignore`. |
+| F2 | P1 | **Sample output is in git.** `notes/*.pptx` (three QBR decks) and `notes/customer-health-infographic.html` (account-level health figures) are generated from instance data. Even from a PDI, account names and case figures in a repo get copied around. Move them out of git (and out of history if the repo is ever shared), and add them to `.gitignore`. |
 | F3 ✅ | P1 | **README link.** The README pointed at `RECOMMENDATIONS.md` in the repo root; it lives in `notes/`. Fixed, and the README now has a status section and the Coolify guide. |
 | F4 | P2 | **Audit the table for number lookups.** The audit line's `table` comes from the `table` argument only, so `sn_get_record` by number (the most common call) and `sn_customer_qbr` log no table. Have the handler report the resolved table in `CallAudit`, like `sys_id`. |
 | F5 | P2 | **Profiles from config.** Profiles are hard-coded in `src/profiles.ts`, so a new area (HR, SecOps, ITOM) or a different table set needs a code change and a release. Allow extra or overriding profiles from a JSON file (`MCP_PROFILES_FILE`), validated at startup with the same rules and the 20-tool test logic. |
@@ -200,7 +200,7 @@ Ordered roughly by value to a Copilot user. Read tools come first; write tools f
 1. ~~**Before widening the pilot (P0):** S1 dot-walk bypass, A1 audit and KQL fix.~~ Done.
 2. ~~**Quick wins (P1):** A2, C1, C2, S2–S5, Q1, R1/N1, G1, D1, H1, M1, U1, U2, V1, K1, N2, N3, N4.~~ Done.
 3. ~~**Profiles:** F1.~~ Done.
-4. **Now (small, P1):** F2 remove the sample decks from git. ~~F3~~ done.
+4. **Now (small, P1):** F2 remove the sample decks and infographic from git. ~~F3~~ done.
 5. **Operability before a wider pilot (P2):** K5 CI, V4 graceful shutdown (Container Apps and Coolify both do rolling replacements), C3 `SN_TIMEOUT_MS`, K2 Dockerfile `HEALTHCHECK` (the Coolify guide already suggests one), V5 trim `/health`, F4 table in audit lines, A5 correlation ID.
 6. **Answer quality (P2):** S6 unknown query fields (cheap now that the dictionary is cached), G2 group cap, D2/H2 choice metadata, F7, N7 `sn_get_related` for the `cmdb` profile.
 7. **Writes, carefully:** ~~S5, W1, W2~~ are done. Next: U3 preview, then W3/W4.

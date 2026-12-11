@@ -10,7 +10,7 @@ The full plan (ServiceNow OAuth, Azure Container Apps, Copilot Studio) is in [`n
 
 - **Done:** every P0 and P1 item in the recommendations (dot-walk and field restrictions, `javascript:` allowlist, write allowlists, retries, actionable errors, per-caller rate limit, audit with `error_kind`), plus knowledge search, journals, approvals, the customer QBR deck and per-profile endpoints.
 - **Deployment guides:** [Azure Container Apps](notes/Custom__ServiceNow-MCP-Copilot-Azure-Implementation-Guide.md) (the main plan) and [Coolify](notes/coolify_deployment.md) (self-hosted).
-- **Next:** CI, graceful shutdown, a configurable ServiceNow timeout, a warning for unknown fields in encoded queries, update previews, and narrow write tools (resolve, assign). See [Suggested order](notes/RECOMMENDATIONS.md#suggested-order).
+- **Next:** take the sample output out of git (the last open P1), then CI, graceful shutdown, a configurable ServiceNow timeout, a warning for unknown fields in encoded queries, update previews, and narrow write tools (resolve, assign). See [Suggested order](notes/RECOMMENDATIONS.md#suggested-order).
 
 ## Quick start
 
@@ -43,7 +43,7 @@ To use it from Claude Code: `claude mcp add --transport http servicenow http://l
 | `src/rate-limit.ts` | Per-caller token bucket |
 | `src/app.ts` | Hono app: `/health`, audit, auth, rate limit, stateless `/mcp` and `/mcp/<profile>` |
 | `test/` | `bun test` suites against a mocked ServiceNow |
-| `notes/` | Implementation guide, Coolify guide, recommendations, sample QBR output. Not copied into the image. |
+| `notes/` | Implementation guide, Coolify guide, recommendations, and sample output (QBR decks, a customer-health infographic) that is due to leave git ([F2](notes/RECOMMENDATIONS.md#17-profiles-and-repo-hygiene-srcprofilests-notes)). Not copied into the image. |
 
 ## Configuration
 
