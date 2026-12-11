@@ -1,8 +1,9 @@
 # ServiceNow MCP Server for Microsoft 365 Copilot
 ### End-to-end implementation guide: Bun + Hono MCP server, Azure hosting, per-user OAuth, Copilot Studio
 
-> **Scope:** A small, self-built ServiceNow MCP server (Bun + Hono + official MCP TypeScript SDK) running on Azure Container Apps. It uses per-user OAuth against ServiceNow, and a Copilot Studio agent published to Microsoft 365 Copilot and Teams uses it.
-> **Why this pattern:** You don't need a Now Assist entitlement or assist consumption. It works on any ServiceNow release from Tokyo onward. Every action runs as the real user under ServiceNow ACLs. The server is a single file (`index.ts`) you own and can review.
+> **Scope:** A small, self-built ServiceNow MCP server (Bun + Hono + official MCP TypeScript SDK) running on Azure Container Apps. It uses per-user OAuth against ServiceNow. Copilot Studio agents, one per process area, use it and are published to Microsoft 365 Copilot and Teams.
+> **Why this pattern:** You don't need a Now Assist entitlement or assist consumption. It works on any ServiceNow release from Tokyo onward. Every action runs as the real user under ServiceNow ACLs. The server is a small TypeScript codebase you own and can review.
+> **Server version:** this guide matches **v0.2.0** (2026-12-10): 17 tools, process-area profiles (`itsm`, `esc`, `csm`, `cmdb`), 140 passing tests. The server code is done (Phase 0 is "get it running", not "write it"). For a self-hosted alternative to Azure, see [`coolify_deployment.md`](coolify_deployment.md). Open work is tracked in [`RECOMMENDATIONS.md`](RECOMMENDATIONS.md).
 > **Status markers:** ⚠️ = check this in your environment before you rely on it. These are things the docs don't fully cover, or that vary by tenant or version.
 
 ---
@@ -10,12 +11,12 @@
 ## Contents
 1. [Architecture](#1-architecture)
 2. [Prerequisites](#2-prerequisites)
-3. [Phase 0 – Build the MCP server](#3-phase-0--build-the-mcp-server)
+3. [Phase 0 – Get the MCP server running](#3-phase-0--get-the-mcp-server-running)
 4. [Phase 1 – ServiceNow configuration](#4-phase-1--servicenow-configuration)
 5. [Phase 2 – Azure foundation](#5-phase-2--azure-foundation)
 6. [Phase 3 – Deploy the MCP server](#6-phase-3--deploy-the-mcp-server)
 7. [Phase 4 – Validate the server](#7-phase-4--validate-the-server)
-8. [Phase 5 – Copilot Studio agent](#8-phase-5--copilot-studio-agent)
+8. [Phase 5 – Copilot Studio agents](#8-phase-5--copilot-studio-agents)
 9. [Phase 6 – Publish to Microsoft 365 Copilot and Teams](#9-phase-6--publish-to-microsoft-365-copilot-and-teams)
 10. [Phase 7 – Security hardening](#10-phase-7--security-hardening)
 11. [Phase 8 – Operations](#11-phase-8--operations)
@@ -37,10 +38,11 @@
  └────────────┬─────────────┘
               │
  ┌────────────▼─────────────┐   OAuth 2.0 auth code (first use, per user)
- │ Copilot Studio agent     │──────────────────────────────┐
- │ (MCP tool, Manual OAuth) │   stores + refreshes the     │
- └────────────┬─────────────┘   user's ServiceNow token    │
-              │ HTTPS  Streamable HTTP  POST /mcp           │
+ │ Copilot Studio agents    │──────────────────────────────┐
+ │ one per process area     │   stores + refreshes the     │
+ │ (MCP tool, Manual OAuth) │   user's ServiceNow token    │
+ └────────────┬─────────────┘                              │
+              │ HTTPS  Streamable HTTP  POST /mcp/<profile> │
               │ Authorization: Bearer <user's SN token>     │
  ┌────────────▼─────────────┐                              │
  │ (optional) Azure Front   │                              │
@@ -51,10 +53,12 @@
  │ Azure Container Apps     │                              │
  │ Bun + Hono MCP server    │                              │
  │ stateless, port 8080     │                              │
- │ /mcp  /health            │                              │
+ │ /mcp  /mcp/itsm  /mcp/esc│                              │
+ │ /mcp/csm  /mcp/cmdb      │                              │
+ │ /health                  │                              │
  └────────────┬─────────────┘                              │
-              │ REST (Table / Stats API), forwarding the   │
-              │ caller's bearer token                      │
+              │ REST (Table, Stats, Knowledge APIs),       │
+              │ forwarding the caller's bearer token       │
               │ static egress IP via NAT Gateway           │
  ┌────────────▼─────────────┐                              │
  │ ServiceNow instance      │◀─────────────────────────────┘
@@ -64,7 +68,7 @@
 
 **Key difference from proxy-style MCP servers:** this server does **not** run an OAuth proxy. Copilot Studio does the OAuth flow **directly against ServiceNow** (Manual OAuth). Then it sends the user's ServiceNow access token to the MCP server as a bearer token, and the server forwards it on every ServiceNow call. As a result:
 
-- The server stores no tokens, sessions or client secrets. It's fully stateless, restarts don't log users out, and scaling out is trivial.
+- The server stores no tokens, sessions or client secrets. Restarts don't log users out, and scaling out is trivial. The only state is a short-lived, in-memory cache of table metadata, kept separately per caller (keyed by a hash of the token).
 - The ServiceNow OAuth client secret lives in the Copilot Studio connection, not in Azure.
 - ServiceNow checks the token on every call, so an invalid or expired token fails at ServiceNow with a 401.
 
@@ -75,12 +79,32 @@
 4. Copilot Studio exchanges the code at `/oauth_token.do`, stores the tokens and refreshes them.
 5. Each MCP request carries `Authorization: Bearer <token>`. The server forwards it, so ACLs, roles and the ServiceNow audit trail show the real person.
 
-**How the model uses the tools** (also sent to the client as server `instructions`):
-1. `sn_find_tables` – find the right table (for example "server" → `cmdb_ci_server`)
-2. `sn_describe_table` – learn its fields, types and references
-3. `sn_get_choices` – look up valid values for choice fields like `state`
-4. `sn_query` / `sn_get_record` / `sn_aggregate` – read data
-5. `sn_create_record` / `sn_update_record` – write data (only when enabled)
+**Process-area profiles.** One process serves several MCP endpoints. Each has its own small tool set (at most 20, enforced by a test), its own table allowlist and its own server instructions:
+
+| Endpoint | Profile | For | Tools (read-only → all write groups on) |
+|---|---|---|---|
+| `/mcp/itsm` | IT service management | Incidents, problems, changes | 8 → 12 |
+| `/mcp/esc` | Employee self-service | My requests, approvals, knowledge | 9 → 12 |
+| `/mcp/csm` | Customer service | Cases, accounts, SLAs, QBR decks | 9 → 13 |
+| `/mcp/cmdb` | CMDB (always read-only) | CIs, classes, relationships | 9 |
+| `/mcp` | `default` | Everything the env config allows (power users, testing) | up to 17 |
+
+In Copilot Studio you build **one agent per process area** and point it at that area's endpoint. A small, focused tool list makes the orchestrator pick tools more reliably than one agent with every tool. A profile can only **narrow** the env config (section 6.3), never widen it.
+
+**Request pipeline** (`src/app.ts`), in order:
+1. **Profile routing**: `/mcp` or `/mcp/<name>`. An unknown or unserved profile gets `404` before any auth or body parsing.
+2. **Body limit**: 1 MiB.
+3. **Audit**: one JSON line per `tools/call`, written after the response.
+4. **Auth**: in user mode, a missing bearer token gets `401` with `WWW-Authenticate: Bearer`. In service mode, the optional `MCP_TOKEN` is checked.
+5. **Rate limit**: per caller token, per replica (`MCP_RATE_LIMIT`, default 120 tool calls per minute). Over the limit, the caller gets a JSON-RPC error with HTTP `429` and `Retry-After`.
+6. **MCP**: a new `McpServer` and stateless `StreamableHTTPTransport` per request, with JSON responses (`enableJsonResponse: true`, so no SSE stream).
+
+**How the model uses the tools** (also sent to the client as server `instructions`, tailored per profile):
+1. Record numbers (`INC0010023`, `CHG…`, `RITM…`, `KB…`, `CS…`): `sn_get_record` with just the number; `sn_get_journal` for its comments and work notes
+2. "How do I…" questions: `sn_search_knowledge`
+3. Pending approvals: `sn_my_approvals`. QBR deck for a customer account: `sn_customer_qbr`
+4. Otherwise: `sn_find_tables` → `sn_describe_table` → `sn_get_choices` → `sn_query` / `sn_aggregate`
+5. Writes (only when enabled): `sn_add_comment` / `sn_add_work_note`, `sn_approve` / `sn_reject`, `sn_create_record` / `sn_update_record`, always after the user confirms
 
 ---
 
@@ -89,227 +113,142 @@
 ### Licensing and access
 | Area | Requirement |
 |---|---|
-| ServiceNow | Any release from Tokyo onward (PKCE needs San Diego or later). Admin access to the OAuth Application Registry. Users have roles for what they'll do, for example `itil`. Users can read `sys_db_object`, `sys_dictionary` and `sys_choice` (needed by the schema tools). |
+| ServiceNow | Any release from Tokyo onward (PKCE needs San Diego or later). Admin access to the OAuth Application Registry. Users have roles for what they'll do, for example `itil`. Users can read the metadata tables the server uses (section 4.3). |
 | ServiceNow licensing | ⚠️ Ask your ServiceNow account team how your contract treats API access and AI-driven access for each user role. Get the answer in writing. |
-| Microsoft | Copilot Studio license or capacity. M365 Copilot licenses for end users, or Copilot Studio pay-as-you-go message billing. Teams admin rights to approve the app. |
+| ServiceNow plugins | Optional: Knowledge Management REST API (`sn_km_api`) for ranked knowledge search; without it the server falls back to a text search on `kb_knowledge`. Customer Service Management for the `csm` profile. |
+| Microsoft | Copilot Studio license or capacity. M365 Copilot licenses for end users, or Copilot Studio pay-as-you-go message billing. Teams admin rights to approve the apps. |
 | Azure | Subscription with Contributor on a resource group. Rights to create ACR, Container Apps, VNet, NAT Gateway and (optionally) Key Vault. |
-| Power Platform | Environment for the agent. DLP policy that allows the MCP connector. |
+| Power Platform | Environment for the agents. DLP policy that allows the MCP connector. |
 | DNS / TLS | A hostname you control, for example `snow-mcp.contoso.com` (optional but recommended). |
 
 ### Tooling
-- [Bun](https://bun.sh) 1.1+ (local development)
+- [Bun](https://bun.sh) 1.4.5 (the version the Docker image pins)
 - Azure CLI 2.60+ with the `containerapp` extension: `az extension add -n containerapp`
 - Git and Docker (local testing only; ACR builds images in the cloud)
 - `curl` and `jq` for testing
-- MCP Inspector (`bunx @modelcontextprotocol/inspector`) for testing
+- MCP Inspector (`bun run inspector`) for testing
 
 ### Decisions to make up front
 | Decision | Recommendation |
 |---|---|
-| Read-only vs read/write at launch | Start read-only (`SN_READ_ONLY=true`, the default) |
-| Which ServiceNow tables are in scope | Incident, KB, Request/RITM, CMDB CI (read), set with `SN_ALLOWED_TABLES` |
-| Single vs multi-replica | The server is stateless, so either works. Start with 1–2 replicas, min ≥ 1 |
+| Which process areas get an agent | Start with one or two, for example `itsm` for the service desk and `esc` for employees. Serve only those (`MCP_PROFILES=itsm,esc`). |
+| Serve the broad `/mcp` endpoint? | Not in production. Leave `default` out of `MCP_PROFILES`; use it only on a dev/test deployment. |
+| Read-only vs read/write at launch | Start read-only (`SN_READ_ONLY=true`, the default). Then enable narrow write groups (`comments`, `approvals`) before the generic `create`/`update` tools. |
+| Table surface | Set `SN_ALLOWED_TABLES` to the union of the tables your served profiles need (section 6.3), plus `SN_DENIED_TABLES` / `SN_DENIED_FIELDS` for sensitive tables and fields. |
+| One Container App or one per profile | One app serving several profiles is simplest. Use one app per profile (`MCP_PROFILES=<name>`) when an area needs its own scaling, network rules or env. |
 | Gateway in front (APIM/Front Door) | Optional for the pilot, recommended for production |
 
 ---
 
-## 3. Phase 0 – Build the MCP server
+## 3. Phase 0 – Get the MCP server running
 
-### 3.1 Project setup
+### 3.1 Get the code
 ```bash
-mkdir servicenow-mcp && cd servicenow-mcp
-git init
-bun init -y
-bun add hono @hono/mcp @modelcontextprotocol/sdk zod
-# copy index.ts into the project root
+git clone <your repo> servicenow-mcp && cd servicenow-mcp
+bun install
+bun test        # 140 tests against a mocked ServiceNow
+bun check       # type check
 ```
 
-**Stack:** Bun runtime, Hono HTTP framework, the official MCP TypeScript SDK (v1), and `@hono/mcp` for the Streamable HTTP transport. Everything is in one file, `index.ts`.
+**Stack:** Bun runtime, Hono 5, the official MCP TypeScript SDK (v1), `@hono/mcp` for the Streamable HTTP transport, Zod 4 for input schemas, and `pptxgenjs` for the QBR deck.
 
-### 3.2 How `index.ts` is organized
-1. **Config** – reads env vars, builds `BASE_URL`, and chooses basic or OAuth auth.
-2. **REST client** – `makeClient(authHeader)` returns `sn(path, { method, params, body })`. This thin `fetch` wrapper adds auth, sets `sysparm_exclude_reference_link=true`, throws on non-2xx responses and returns the `result` field.
-3. **Helpers** – Zod schemas for table, field and sys_id; the allowlist check; `run()`, which wraps a handler and turns results and errors into MCP tool results; and `tableHierarchy()`.
-4. **`createServer(sn)`** – builds an `McpServer` and registers the tools with `registerTool(name, { title, description, inputSchema, annotations }, handler)`.
-5. **HTTP** – a Hono app with `/health`, optional bearer auth, and `/mcp`. For each request, `/mcp` creates a new server and `StreamableHTTPTransport`, then calls `transport.handleRequest(c)`.
+### 3.2 How the code is organized
+| Path | What |
+|---|---|
+| `index.ts` | Entry point: loads config, prints warnings and a JSON `startup` line, serves the app (`idleTimeout: 120` so slow ServiceNow calls aren't cut off) |
+| `src/config.ts` | Env parsing and startup checks |
+| `src/profiles.ts` | Process-area profiles: tools, tables, write groups and instructions per endpoint |
+| `src/app.ts` | Hono app: `/health`, profile routing, body limit, audit, auth, rate limit, stateless `/mcp` and `/mcp/<profile>` |
+| `src/servicenow.ts` | REST client: auth header, User-Agent `servicenow-mcp/<version>`, 30 s timeout, one retry of GETs on 429/503 (honours `Retry-After` up to 5 s), never follows redirects, `ServiceNowError` with a hint for the model |
+| `src/policy.ts` | Table and field access rules, dot-walk checks, encoded-query parsing, `javascript:` allowlist |
+| `src/metadata.ts` | Cached table hierarchy, dictionary, user language and number prefixes |
+| `src/patterns.ts`, `src/cache.ts`, `src/rate-limit.ts`, `src/audit.ts`, `src/helpers.ts` | Table/field patterns, TTL+LRU cache, token bucket, user resolver for audit lines, Zod identifier schemas and error classification |
+| `src/qbr.ts`, `src/qbr-deck.ts` | QBR period math and talking points; the .pptx builder |
+| `src/tools/` | `index.ts` has `createServer()` and decides which tools register; one file per tool or tool family; `shared.ts` has the tool wrapper |
 
-Every tool follows the same pattern:
+Every tool follows the same pattern. The wrapper in `src/tools/shared.ts` turns a returned value into JSON text and a thrown error into `isError: true` with a message the model can act on, and records audit details:
 
 ```ts
-server.registerTool(
-  "tool_name",
-  {
-    title: "Human title",
-    description: "What the model should use it for",
-    inputSchema: { table: tableName, /* ...zod fields */ },
-    annotations: { readOnlyHint: true, openWorldHint: true },
-  },
-  async ({ table }) =>
-    run(async () => {
-      assertTableAllowed(table);
+export const registerExample: RegisterTool = ({ tool, sn, policy }) => {
+  tool(
+    "sn_example",
+    {
+      title: "Human title",
+      description: "What the model should use it for",
+      inputSchema: { table: tableName /* ...zod fields */ },
+      annotations: READ, // { readOnlyHint: true, openWorldHint: true }
+    },
+    async ({ table }) => {
+      policy.assertRead(table);
       return sn(`/api/now/table/${table}`, { params: { /* sysparm_* */ } });
-    })
-);
+    },
+  );
+};
 ```
 
-### 3.3 Changes needed for hosted per-user mode
-The base server uses one integration user. For Copilot, add an auth mode switch. Match the variable names below to the ones in your `index.ts`.
+Per-user mode, `sn_whoami`, audit logging and every other change the earlier drafts of this guide listed are already in the code. You don't need to change the code to deploy it.
 
-**a) Auth mode and startup check**
-```ts
-const AUTH_MODE = (Bun.env.SN_AUTH_MODE ?? "service") as "service" | "user";
-
-// Service mode needs credentials; user mode needs none (tokens come per request).
-if (AUTH_MODE === "service" && !serviceAuthHeader) {
-  throw new Error("SN_USER/SN_PASSWORD or SN_TOKEN required when SN_AUTH_MODE=service");
-}
-if (AUTH_MODE === "user" && Bun.env.MCP_TOKEN) {
-  throw new Error("MCP_TOKEN cannot be used with SN_AUTH_MODE=user (both use the Authorization header)");
-}
-```
-
-**b) `/mcp` route: forward the caller's token**
-```ts
-app.all("/mcp", async (c) => {
-  let authHeader = serviceAuthHeader;
-  if (AUTH_MODE === "user") {
-    const auth = c.req.header("authorization");
-    if (!auth?.startsWith("Bearer ")) {
-      return c.text("Unauthorized", 401, { "WWW-Authenticate": 'Bearer realm="servicenow-mcp"' });
-    }
-    authHeader = auth; // caller's ServiceNow token → ServiceNow
-  }
-  const server = createServer(makeClient(authHeader));
-  const transport = new StreamableHTTPTransport({ sessionIdGenerator: undefined });
-  await server.connect(transport);
-  return transport.handleRequest(c);
-});
-```
-Register the `MCP_TOKEN` bearer middleware only in service mode.
-
-**c) `sn_whoami` tool** (used for validation and by the agent)
-```ts
-server.registerTool(
-  "sn_whoami",
-  {
-    title: "Current ServiceNow user",
-    description: "Returns the ServiceNow user the current session is acting as.",
-    inputSchema: {},
-    annotations: { readOnlyHint: true, openWorldHint: true },
-  },
-  async () =>
-    run(async () =>
-      sn("/api/now/table/sys_user", {
-        params: {
-          sysparm_query: "sys_id=javascript:gs.getUserID()",
-          sysparm_fields: "user_name,name,email,title,department",
-          sysparm_limit: 1,
-        },
-      })
-    )
-);
-```
-⚠️ Some hardened instances restrict `javascript:` in encoded queries. If so, add a small Scripted REST endpoint that returns `gs.getUser()` details and call that.
-
-**d) Audit logging** (one JSON line per tool call on stdout, picked up by Log Analytics)
-```ts
-const userCache = new Map<string, { user: string; exp: number }>();
-const hash = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex").slice(0, 16);
-
-async function resolveUser(authHeader: string): Promise<string> {
-  const key = hash(authHeader);
-  const hit = userCache.get(key);
-  if (hit && hit.exp > Date.now()) return hit.user;
-  try {
-    const [u] = await makeClient(authHeader)("/api/now/table/sys_user", {
-      params: { sysparm_query: "sys_id=javascript:gs.getUserID()", sysparm_fields: "user_name", sysparm_limit: 1 },
-    });
-    const user = u?.user_name ?? "unknown";
-    userCache.set(key, { user, exp: Date.now() + 15 * 60_000 });
-    return user;
-  } catch { return "unresolved"; }
-}
-
-app.use("/mcp", async (c, next) => {
-  const started = Date.now();
-  let rpc: any;
-  try { rpc = await c.req.raw.clone().json(); } catch {}
-  await next();
-  if (rpc?.method === "tools/call") {
-    const auth = c.req.header("authorization") ?? "";
-    console.log(JSON.stringify({
-      ts: new Date().toISOString(),
-      event: "tool_call",
-      user_name: AUTH_MODE === "user" ? await resolveUser(auth) : Bun.env.SN_USER,
-      tool: rpc.params?.name,
-      table: rpc.params?.arguments?.table,
-      status: c.res.status,
-      ms: Date.now() - started,
-    }));
-  }
-});
-```
-Never log the token itself, only the hash. ServiceNow also records every call under the real user (`syslog_transaction`, `sys_audit` for writes), and that remains the authoritative audit trail.
-
-**e) Listen on the container port**
-```ts
-export default { port: Number(Bun.env.PORT ?? 3000), fetch: app.fetch };
-```
-
-### 3.4 Local development (service mode)
-Use basic auth against a sub-prod instance or a Personal Developer Instance to develop and test the tools before you add OAuth. Create a `.env` file (Bun loads it automatically; don't commit it):
+### 3.3 Local development (service mode)
+Use basic auth against a sub-prod instance or a Personal Developer Instance to try the tools before you add OAuth. Copy `.env.example` to `.env` (Bun loads it automatically; it's git-ignored):
 
 ```bash
 SN_INSTANCE=dev12345
 SN_AUTH_MODE=service
 SN_USER=mcp.integration
 SN_PASSWORD=change-me
-SN_ALLOWED_TABLES=incident,change_request,problem,cmdb_ci_server,sys_user,kb_knowledge,sc_req_item
+SN_ALLOWED_TABLES=incident,change_request,problem,cmdb_ci_*,sys_user,kb_knowledge,sc_req_item,sysapproval_approver
+# SN_DENIED_FIELDS=sys_user.mobile_phone,sys_user.home_phone
 # SN_READ_ONLY=false
-# MCP_TOKEN=some-long-random-string
+# MCP_PROFILES=default,itsm
 # PORT=3000
 ```
 
-The integration user needs read ACLs on the target tables, read access to `sys_db_object`, `sys_dictionary` and `sys_choice`, and the `snc_basic_auth_api_access` role if your instance restricts REST basic auth (it does by default on newer PDIs).
+The integration user needs read ACLs on the target tables, read access to the metadata tables in section 4.3, and the `snc_basic_auth_api_access` role if your instance restricts REST basic auth (it does by default on newer PDIs).
 
 ```bash
-bun --hot index.ts      # development, reloads on save
-curl http://localhost:3000/health
-# {"ok":true,"instance":"https://dev12345.service-now.com","readOnly":true}
+bun run dev      # bun --hot index.ts, reloads on save
+curl -s localhost:3000/health | jq
+# {"ok":true,"version":"0.2.0","instance":"https://dev12345.service-now.com","authMode":"service",
+#  "readOnly":true,"profiles":{"default":10,"itsm":8,"esc":9,"csm":8,"cmdb":9}}
 
-bunx @modelcontextprotocol/inspector
+bun run inspector
 ```
-In the Inspector, choose **Streamable HTTP**, enter `http://localhost:3000/mcp`, select **Connect**, then run `sn_find_tables` with `search: "incident"`.
+In the Inspector, choose **Streamable HTTP**, enter `http://localhost:3000/mcp` (or `/mcp/itsm`), select **Connect**, then run `sn_get_record` with `number: "INC0010001"` or `sn_find_tables` with `search: "incident"`.
+
+At startup the server prints one JSON `startup` line (version, auth mode, allowlists, the tools each served profile registers) and a warning for risky or contradictory settings, for example no allowlist, or generic writes on with no writable tables.
 
 Optional local client test with Claude Code:
 ```bash
-claude mcp add --transport http servicenow http://localhost:3000/mcp
+claude mcp add --transport http servicenow http://localhost:3000/mcp/itsm
 ```
 
-### 3.5 Local test of user mode
+### 3.4 Local test of user mode
 Get a user token from the ServiceNow OAuth app (Phase 1). For a quick test, use the password grant on a sub-prod instance, if your OAuth app allows it:
 ```bash
 SN_TOKEN=$(curl -s https://dev12345.service-now.com/oauth_token.do \
   -d grant_type=password -d client_id=$CID -d client_secret=$CSECRET \
   -d username=abel.tuter -d password='***' | jq -r .access_token)
 
-SN_AUTH_MODE=user bun index.ts
+SN_AUTH_MODE=user SN_USER= SN_PASSWORD= bun index.ts
 # In Inspector: Authentication → Bearer token = $SN_TOKEN, then run sn_whoami
 ```
+`MCP_TOKEN` must be unset in user mode: the server refuses to start with both, because both use the `Authorization` header.
 
-### 3.6 Dockerfile
+### 3.5 Dockerfile
+The repo's `Dockerfile`:
 ```dockerfile
-FROM oven/bun:1
+FROM oven/bun:1.4.5
 WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --production --frozen-lockfile
 COPY index.ts ./
-ENV PORT=8080
+COPY src ./src
+ENV PORT=8080 NODE_ENV=production
 EXPOSE 8080
 USER bun
 CMD ["bun", "index.ts"]
 ```
-Commit `package.json`, `bun.lock`, `index.ts` and `Dockerfile`. Add `.env` to `.gitignore`. Tag releases (for example `v1.0.0`) and deploy only tagged builds.
+Only `index.ts`, `src/` and the production dependencies go into the image; `notes/` and `test/` don't. Tag releases (for example `v0.2.0`, matching `package.json`) and deploy only tagged builds. The version shows up in `/health`, the startup line and the User-Agent ServiceNow sees.
 
 ---
 
@@ -324,35 +263,54 @@ Commit `package.json`, `bun.lock`, `index.ts` and `Dockerfile`. Add `.env` to `.
 | Name | `MCP Server – Copilot` |
 | Client ID | auto-generated (copy it) |
 | Client Secret | auto-generated (copy it; it goes into the Copilot Studio connection) |
-| Redirect URL | **The Copilot Studio callback URL** (from Phase 5, step 8.3) |
+| Redirect URL | **The Copilot Studio callback URL(s)** (from Phase 5, step 8.3) |
 | Refresh Token Lifespan | for example `604800` (7 days) to balance convenience and security |
 | Access Token Lifespan | for example `1800` (30 min) |
 | PKCE Required | ✅ only if Copilot Studio sends PKCE ⚠️ (test it; turn it off if the token exchange fails) |
 | Active | ✅ |
 
-> The redirect URL points to **Copilot Studio**, not to the MCP server, because Copilot Studio runs the OAuth flow and the MCP server only receives the resulting token. You get the callback URL when you create the MCP tool in Copilot Studio. Create the OAuth app now with a placeholder, then come back and set it.
+> The redirect URL points to **Copilot Studio**, not to the MCP server, because Copilot Studio runs the OAuth flow and the MCP server only receives the resulting token. You get the callback URL when you create the MCP tool in Copilot Studio. Create the OAuth app now with a placeholder, then come back and set it. All profile agents can share this one OAuth app. ⚠️ If each agent's MCP tool shows a different callback URL, enter them all in the Redirect URL field, separated by commas.
 
 ### 4.2 Scope restriction / REST API Access Policies (Zurich and later)
 With the default "Securely scoped" OAuth setting, Table API calls fail with `invalid_token`. Pick one option:
 
-- **Option A (recommended):** Keep secure scoping and create **REST API Access Policies** (System Web Services > REST API Access Policies). They let this OAuth app reach the **Table API** and the **Aggregate/Stats API**. You can also restrict them to specific tables. Include `sys_db_object`, `sys_dictionary`, `sys_choice` and `sys_user` so the schema tools and `sn_whoami` work.
+- **Option A (recommended):** Keep secure scoping and create **REST API Access Policies** (System Web Services > REST API Access Policies) for this OAuth app. Allow:
+  - **Table API** (`/api/now/table`): the tables your profiles use, plus the metadata tables in 4.3
+  - **Aggregate API** (`/api/now/stats`): used by `sn_aggregate` and the QBR deck
+  - **Knowledge Management API** (`/api/sn_km_api`): optional; `sn_search_knowledge` falls back to the Table API on `kb_knowledge` when it's refused or missing
 - **Option B (pilot only):** Set the OAuth app's **Scope Restriction** to *Broadly scoped*.
 
 ### 4.3 Users and roles
 - Users sign in as themselves, so their existing roles and ACLs apply.
-- Make sure target users have the roles they need, plus read access to `sys_db_object`, `sys_dictionary` and `sys_choice` for the schema tools. ⚠️ Many non-admin roles can't read `sys_dictionary` by default. Add a read ACL or a dedicated role if `sn_describe_table` comes back empty.
+- Make sure target users have the roles they need for their process area, for example `itil` for `itsm`, approver rights for `esc` approvals, and CSM agent roles for `csm`.
+- The server reads these tables for its own lookups. Users need read access to them, and your REST API Access Policies must include them:
+
+| Table | Used for | If the user can't read it |
+|---|---|---|
+| `sys_db_object` | Table hierarchy (`incident → task`), `sn_find_tables` | Schema tools fail; record tools can't resolve inherited fields |
+| `sys_dictionary` | `sn_describe_table`, dot-walk checks, write field checks | Dot-walked fields are refused (fail closed); writes are refused |
+| `sys_choice` | `sn_get_choices` | Empty choice lists |
+| `sys_user` | `sn_whoami`, user language, the audit log's `user_name` | `sn_whoami` fails; audit shows `unresolved` |
+| `sys_user_grmember` | Groups in `sn_whoami` | `groups: null` with a note |
+| `sys_number` | Finding the table for a record number | Falls back to a built-in prefix list (INC, CHG, CTASK, PRB, PTASK, REQ, RITM, SCTASK, TASK, KB) |
+| `sys_journal_field` | `sn_get_journal` | Falls back to the record's journal fields as formatted text |
+
+  ⚠️ Many non-admin roles can't read `sys_dictionary` by default. Add a read ACL or a dedicated role if `sn_describe_table` comes back empty.
 - You can give read-only pilot users `snc_read_only` as an extra guardrail.
 - ⚠️ Ask your account team which license type each role consumes (fulfiller, requester, etc.).
 
-### 4.4 Inbound protections
-- **Inbound REST rate limits:** System Web Services > REST API Rate Limiting. Create a rule for this OAuth app or the user population, for example 1,000 requests per hour per user.
+### 4.4 Make invalid queries return nothing
+By default ServiceNow **ignores** encoded-query conditions on unknown fields, so a typo such as `actve=true` returns every record. Set the system property `glide.invalid_query.returns_no_rows` to `true` so such a query returns no rows. ⚠️ This is instance-wide; test it in sub-prod first, because other integrations that rely on the lenient behaviour will change too. The server's instructions already tell the model to check field names with `sn_describe_table`.
+
+### 4.5 Inbound protections
+- **Inbound REST rate limits:** System Web Services > REST API Rate Limiting. Create a rule for this OAuth app or the user population, for example 1,000 requests per hour per user. The server retries a GET once on 429 and then passes the error to the model with a "wait and try again" hint. One tool call can make several REST calls (metadata lookups, number lookups), so size the limit with headroom.
 - **IP Address Access Control** (optional, recommended for prod): allow the Azure NAT Gateway egress IP from Phase 2 for API traffic. Test carefully so you don't lock out UI users. The OAuth login itself comes from the user's browser, not from Azure.
 
-### 4.5 Phase 1 outputs
+### 4.6 Phase 1 outputs
 | Item | Where it goes |
 |---|---|
-| OAuth Client ID | Copilot Studio MCP tool (Manual OAuth) |
-| OAuth Client Secret | Copilot Studio MCP tool (Manual OAuth) |
+| OAuth Client ID | Copilot Studio MCP tool (Manual OAuth), each agent |
+| OAuth Client Secret | Copilot Studio MCP tool (Manual OAuth), each agent |
 | Instance URL | Container App env var `SN_INSTANCE`; Copilot Studio authorization and token URLs |
 
 ---
@@ -452,19 +410,35 @@ az containerapp env create -g $RG -n $ACA_ENV -l $LOC \
 ### 6.1 Pin the source
 ```bash
 cd servicenow-mcp
-git checkout v1.0.0     # deploy tagged, reviewed builds only
+git checkout v0.2.0     # deploy tagged, reviewed builds only
 ```
 
 ### 6.2 Build the image in ACR
 ```bash
-az acr build -r $ACR -t snow-mcp:1.0.0 .
+az acr build -r $ACR -t snow-mcp:0.2.0 .
 ```
 
-### 6.3 Create the Container App
+### 6.3 Choose the table surface
+Each profile has its own table list in `src/profiles.ts`, but it's **intersected** with `SN_ALLOWED_TABLES`. A table that isn't in the env allowlist isn't available to any profile. Set the env allowlist to the union of the tables your served profiles need. For all four profiles:
+
+```bash
+export SN_TABLES='task,incident,incident_task,problem,problem_task,change_request,change_task,task_ci,cmdb,cmdb_ci*,cmdb_rel_ci,cmdb_rel_type,sc_request,sc_req_item,sc_task,sysapproval_approver,kb_knowledge,sn_customerservice_*,customer_account,customer_contact,csm_consumer,task_sla,contract_sla,ast_contract,sys_user,sys_user_group,cmn_location,core_company,cmn_department'
+```
+Drop the tables of profiles you don't serve. Entries ending in `*` are prefix patterns.
+
+Then block what should never be reachable, even where a pattern would match:
+
+```bash
+export SN_DENIED_TABLES='cmdb_ci_appl_secret'
+export SN_DENIED_FIELDS='sys_user.mobile_phone,sys_user.home_phone,*.u_ssn'
+```
+Denied fields are never returned, queried, grouped, sorted or written. A rule on a parent table covers its children (`task.work_notes` covers `incident`). When any restriction is set, every dot-walk hop (`caller_id.email`) is checked too.
+
+### 6.4 Create the Container App
 ```bash
 az containerapp create -g $RG -n $APP \
   --environment $ACA_ENV \
-  --image $ACR.azurecr.io/snow-mcp:1.0.0 \
+  --image $ACR.azurecr.io/snow-mcp:0.2.0 \
   --registry-server $ACR.azurecr.io --registry-identity $UAMI_ID \
   --user-assigned $UAMI_ID \
   --target-port 8080 --ingress external --transport http \
@@ -475,24 +449,47 @@ az containerapp create -g $RG -n $APP \
      SN_INSTANCE=$SN_INSTANCE \
      SN_AUTH_MODE=user \
      SN_READ_ONLY=true \
-     SN_ALLOWED_TABLES=incident,sc_req_item,sc_request,kb_knowledge,cmdb_ci,cmdb_ci_server,sys_user
+     "SN_ALLOWED_TABLES=$SN_TABLES" \
+     "SN_DENIED_TABLES=$SN_DENIED_TABLES" \
+     "SN_DENIED_FIELDS=$SN_DENIED_FIELDS" \
+     MCP_PROFILES=itsm,esc,csm,cmdb \
+     MCP_RATE_LIMIT=120
 
 FQDN=$(az containerapp show -g $RG -n $APP --query properties.configuration.ingress.fqdn -o tsv)
 echo "https://$FQDN"
 ```
 
-Unlike proxy-based servers, this one needs no `MCP_BASE_URL` or callback route. The hostname matters only for the Copilot Studio Server URL.
+Unlike proxy-based servers, this one needs no `MCP_BASE_URL` or callback route. The hostname matters only for the Copilot Studio Server URLs.
 
-### 6.4 Read-only mode for the pilot
-Read-only is the default (`SN_READ_ONLY=true`): write tools aren't even registered. You don't need to override the command. To enable writes later:
+`MCP_PROFILES` leaves out `default`, so `/mcp` returns 404 and only the process-area endpoints are served. To run an area in its own app (its own scaling, network rules or env), deploy the same image again as another Container App with `MCP_PROFILES=<name>`.
+
+### 6.5 Read-only first, then writes
+Read-only is the default (`SN_READ_ONLY=true`): write tools aren't registered at all. Writes need three settings, and a profile can only narrow them:
+
+| Setting | What it does |
+|---|---|
+| `SN_READ_ONLY=false` | Master switch |
+| `SN_WRITE_TOOLS` | Write groups: `comments` (`sn_add_comment`, `sn_add_work_note`), `approvals` (`sn_approve`, `sn_reject`), `generic` (`sn_create_record`, `sn_update_record`). Default `generic` when writes are on. |
+| `SN_WRITABLE_TABLES` | Tables the `generic` tools may write. Empty means the generic tools aren't registered. |
+
+Profiles add their own limits: `itsm` allows `generic` and `comments` on incident, problem, change and their tasks; `esc` allows `comments` and `approvals`; `csm` allows `generic` (on `sn_customerservice_case` only) and `comments`; `cmdb` never writes.
+
+A sensible second step after the read-only pilot is the narrow groups only:
 ```bash
-az containerapp update -g $RG -n $APP --set-env-vars SN_READ_ONLY=false
+az containerapp update -g $RG -n $APP --set-env-vars SN_READ_ONLY=false SN_WRITE_TOOLS=comments,approvals
 ```
+And later, generic writes for ITSM:
+```bash
+az containerapp update -g $RG -n $APP --set-env-vars \
+  SN_WRITE_TOOLS=comments,approvals,generic \
+  SN_WRITABLE_TABLES=incident,incident_task,change_task
+```
+Startup warns when a served profile's writable tables don't overlap `SN_WRITABLE_TABLES`. Check the `startup` line in the logs to see exactly which tools each profile registered.
 
-### 6.5 Health probes
-The server exposes `GET /health`. Configure HTTP liveness and readiness probes on `/health` port 8080 in the portal (Container App > Containers > Health probes) or with YAML (`az containerapp update --yaml`). In user mode, `/health` doesn't call ServiceNow, so it shows that the process is up, not that ServiceNow can be reached.
+### 6.6 Health probes
+The server exposes `GET /health`. Configure HTTP liveness and readiness probes on `/health` port 8080 in the portal (Container App > Containers > Health probes) or with YAML (`az containerapp update --yaml`). `/health` doesn't call ServiceNow, so it shows that the process is up, not that ServiceNow can be reached.
 
-### 6.6 Custom domain and managed certificate (recommended)
+### 6.7 Custom domain and managed certificate (recommended)
 ```bash
 # 1. Create DNS records at your DNS provider:
 #    CNAME snow-mcp.contoso.com -> $FQDN
@@ -505,13 +502,14 @@ az containerapp hostname bind -g $RG -n $APP --hostname snow-mcp.contoso.com \
   --environment $ACA_ENV --validation-method CNAME
 ```
 
-### 6.7 Optional: Azure API Management / Front Door in front
+### 6.8 Optional: Azure API Management / Front Door in front
 Add these when you need a WAF, central rate limiting or IP filtering:
 - **Front Door Premium + WAF:** simplest for public exposure. Lock the Container App ingress to Front Door with the `X-Azure-FDID` header check or Private Link.
 - **APIM:** rate limits per subscription or caller, and request logging.
-- ⚠️ **Streaming:** MCP Streamable HTTP can return `text/event-stream`. Make sure the gateway does **not buffer responses**. In APIM, set `buffer-response="false"` on the forward-request policy. Raise timeouts as needed.
+- **Responses:** the server answers with plain JSON (no SSE stream), so response buffering isn't a problem. Allow request bodies up to 1 MiB (the server's own limit) and set the backend timeout above 30 s, the server's ServiceNow timeout. The QBR tool can take longer than other tools, because it makes several ServiceNow calls and builds a deck.
 - The gateway must pass the `Authorization` header through **unchanged**, because it holds the user's ServiceNow token. Don't put APIM's own auth on that header. If you need gateway auth, use a subscription key header instead.
-- If you add a gateway, the Copilot Studio Server URL must use the **gateway** hostname.
+- The server's per-caller rate limit is per replica. For a hard limit across replicas, enforce it at the gateway too.
+- If you add a gateway, the Copilot Studio Server URLs must use the **gateway** hostname.
 
 ---
 
@@ -521,73 +519,91 @@ Add these when you need a WAF, central rate limiting or IP filtering:
 ```bash
 az containerapp logs show -g $RG -n $APP --follow
 ```
-The server exits at startup if `SN_INSTANCE` is missing, if `SN_AUTH_MODE=service` without credentials, or if `MCP_TOKEN` is set in user mode. Check these first if the revision is unhealthy.
+The server exits at startup with `servicenow-mcp: <reason>` if `SN_INSTANCE` is missing or isn't `https`, if `SN_AUTH_MODE=service` has no credentials, if `MCP_TOKEN` is set in user mode, or if a setting has an invalid value (for example an unknown profile in `MCP_PROFILES` or a group in `SN_WRITE_TOOLS`). Check these first if the revision is unhealthy.
+
+On a good start you'll see any warnings, then one `{"event":"startup",...}` line listing the allowlists and the tools each profile registered.
 
 ### 7.2 Health check
 ```bash
 BASE=https://snow-mcp.contoso.com
 curl -s $BASE/health | jq
-# {"ok":true,"instance":"https://yourinstance.service-now.com","readOnly":true}
+# {"ok":true,"version":"0.2.0","instance":"https://yourinstance.service-now.com","authMode":"user",
+#  "readOnly":true,"profiles":{"itsm":8,"esc":9,"csm":9,"cmdb":9}}
 ```
+A profile with a lower count than you expect usually means `SN_ALLOWED_TABLES` is missing a table it needs (for example `csm` without `sn_customerservice_case` and `customer_account` has no `sn_customer_qbr`).
 
-### 7.3 Check that unauthenticated calls are rejected
+### 7.3 Check that unauthenticated calls and unserved profiles are rejected
 ```bash
-curl -i -X POST $BASE/mcp \
+curl -i -X POST $BASE/mcp/itsm \
   -H "Accept: application/json, text/event-stream" \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 # Expect: 401 with WWW-Authenticate: Bearer
+
+curl -s -o /dev/null -w '%{http_code}\n' -X POST $BASE/mcp/nope
+# Expect: 404 (also for /mcp when default isn't in MCP_PROFILES)
 ```
 
 ### 7.4 Check that a bad token is rejected by ServiceNow
 ```bash
-curl -s -X POST $BASE/mcp \
+curl -s -X POST $BASE/mcp/itsm \
   -H "Authorization: Bearer not-a-real-token" \
   -H "Accept: application/json, text/event-stream" \
   -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sn_whoami","arguments":{}}}'
-# Expect: a tool result with isError: true and a ServiceNow 401 message
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sn_whoami","arguments":{}}}' | jq
+# Expect: a tool result with isError: true and "ServiceNow 401: ... Ask the user to sign in to ServiceNow again."
 ```
 
 ### 7.5 End-to-end test with a real user token (before Copilot)
-1. Get a user token (see 3.5) against the target instance.
-2. In MCP Inspector, connect to `https://snow-mcp.contoso.com/mcp` with that bearer token.
+1. Get a user token (see 3.4) against the target instance.
+2. In MCP Inspector, connect to `https://snow-mcp.contoso.com/mcp/itsm` with that bearer token. **List Tools** should show the profile's tools.
 3. Run some checks:
-   - `sn_whoami` → returns **your** user, not a service account
+   - `sn_whoami` → returns **your** user and groups, not a service account
+   - `sn_get_record` with `number: "INC0010001"` → the record, with `table: "incident"` inferred
    - `sn_query` on `incident` with `query: "caller_id=javascript:gs.getUserID()^active=true"`, `limit: 5`
-   - `sn_describe_table` on `incident`
-4. Confirm the user in the container logs:
+   - `sn_search_knowledge` with `query: "reset password"` → note whether `source` is `knowledge_api` or `table`
+   - `sn_query` on a table outside the profile, for example `sys_user_has_role` → `Table "sys_user_has_role" is not allowed.`
+4. Confirm the user and profile in the container logs:
    ```bash
    az containerapp logs show -g $RG -n $APP --tail 50 | grep tool_call
+   # {"event":"tool_call","profile":"itsm","user_name":"abel.tuter","tool":"sn_get_record",...,"is_error":false,"ms":312}
    ```
 
 ---
 
-## 8. Phase 5 – Copilot Studio agent
+## 8. Phase 5 – Copilot Studio agents
 
 ### 8.1 Power Platform prerequisites
 - **Environment:** use a dedicated environment (for example *ServiceNow Agents – Prod*), plus a separate Dev/Test environment.
 - **DLP:** in Power Platform admin center > Policies > Data policies, make sure the MCP or custom connector for this server is in the allowed group (usually Business). ⚠️ Locked-down tenants often block custom MCP connectors by default.
 
-### 8.2 Create the agent
+### 8.2 Create one agent per process area
+Repeat 8.2–8.5 for each profile you serve.
+
+| Agent | Server URL | Audience |
+|---|---|---|
+| ServiceNow IT Service Desk | `https://snow-mcp.contoso.com/mcp/itsm` | IT fulfillers (`itil`) |
+| ServiceNow Employee Help | `https://snow-mcp.contoso.com/mcp/esc` | All employees |
+| ServiceNow Customer Service | `https://snow-mcp.contoso.com/mcp/csm` | CSM agents and account managers |
+| ServiceNow CMDB | `https://snow-mcp.contoso.com/mcp/cmdb` | Infrastructure and operations |
+
 1. Go to https://copilotstudio.microsoft.com and select the environment.
 2. Select **Create > New agent**.
-3. Name it **ServiceNow Assistant** and add a description.
+3. Name it (see the table) and add a description.
 4. Make sure **generative orchestration** is on (Settings > Generative AI). MCP needs it.
-5. Add instructions, for example:
+5. Add instructions. The server already sends detailed, profile-specific tool guidance as MCP `instructions`, so the agent instructions can focus on tone, format and safety. For example, for ITSM:
 
 ```
-You help employees with ServiceNow. Use the ServiceNow tools to look up incidents,
-requests, knowledge articles, and configuration items.
-- Always use tools for ServiceNow data; never invent ticket numbers or statuses.
-- Workflow: sn_find_tables → sn_describe_table → sn_get_choices → sn_query / sn_get_record / sn_aggregate.
-- Use sn_whoami when the user says "my" or "me", or use encoded queries with javascript:gs.getUserID().
-- Always pass `fields` and keep `limit` ≤ 20.
-- Use sn_aggregate for counts and "how many" questions instead of listing records.
-- When listing records, show number, short description, state, priority, and assigned to.
-- Before creating or updating any record, summarize the change and ask the user to confirm.
-- If a tool returns an access error, tell the user they may not have permission in ServiceNow.
+You help IT staff with ServiceNow incidents, problems and changes. Use the ServiceNow tools for all
+ServiceNow data; never invent ticket numbers, statuses or people.
+- For a record number, call sn_get_record with just the number.
+- Use sn_aggregate for "how many" and "average" questions instead of listing records.
+- Keep lists short (limit ≤ 20) and show number, short description, state, priority and assigned to.
+- Before any comment, work note, update or new record, show exactly what will change and ask the user to confirm.
+- If a tool says the user doesn't have access, tell them; don't try another way around it.
 ```
+
+For the employee agent, focus on "search knowledge first", "my requests" and approval confirmation. For CSM, mention account names and the QBR deck.
 
 ### 8.3 Add the MCP server as a tool (Manual OAuth against ServiceNow)
 1. In the agent, select **Tools > Add a tool > New tool > Model Context Protocol**.
@@ -595,12 +611,12 @@ requests, knowledge articles, and configuration items.
 
 | Field | Value |
 |---|---|
-| Server name | `ServiceNow` |
-| Server description | `Query and manage ServiceNow incidents, requests, CMDB and knowledge for the signed-in user.` (the orchestrator reads this to decide when to use the tool) |
-| Server URL | `https://snow-mcp.contoso.com/mcp` |
+| Server name | `ServiceNow ITSM` (per agent) |
+| Server description | For example `Look up and update ServiceNow incidents, problems and changes for the signed-in user.` (the orchestrator reads this to decide when to use the tool) |
+| Server URL | `https://snow-mcp.contoso.com/mcp/itsm` (the agent's profile) |
 | Authentication | **OAuth 2.0 → Manual** |
 
-3. Fill in the Manual OAuth fields. They point **directly at ServiceNow**:
+3. Fill in the Manual OAuth fields. They point **directly at ServiceNow** and are the same for every agent:
 
 | Field | Value |
 |---|---|
@@ -613,23 +629,29 @@ requests, knowledge articles, and configuration items.
 
    Don't use "Dynamic discovery". This server doesn't publish OAuth metadata or a `/register` endpoint.
 
-4. **Callback URL:** Copilot Studio shows a callback (redirect) URL. Copy it into the ServiceNow OAuth app's **Redirect URL** field (Phase 1, 4.1). It must match exactly.
+4. **Callback URL:** Copilot Studio shows a callback (redirect) URL. Add it to the ServiceNow OAuth app's **Redirect URL** field (Phase 1, 4.1). It must match exactly.
 5. Select **Create**, then **Create new connection** and sign in. You'll be sent to the ServiceNow login.
-6. On the Tools tab, check that the server's tools appear (`sn_find_tables`, `sn_describe_table`, `sn_get_choices`, `sn_query`, `sn_get_record`, `sn_aggregate`, `sn_whoami`). Turn off any tools you don't want the agent to use.
+6. On the Tools tab, check that the profile's tools appear (compare with `/health` and the `startup` log line). Turn off any tools you don't want the agent to use.
 
 ⚠️ If the token exchange fails, check how Copilot Studio sends client credentials. ServiceNow accepts them in the request body (`client_id`/`client_secret`). Also try toggling PKCE on the ServiceNow OAuth app.
 
 ### 8.4 Test in the Copilot Studio test pane
-| Test prompt | Expected |
-|---|---|
-| "Who am I in ServiceNow?" | Your ServiceNow user (`sn_whoami`) |
-| "Show my open incidents" | List filtered to you |
-| "Get INC0010023" | Record details, or an access denied message if you lack ACL access |
-| "How many open P1 incidents are there by assignment group?" | `sn_aggregate` result |
-| "What fields are on the incident table?" | Schema (`sn_describe_table`) |
-| "Close INC0010023" (read-only mode) | Refused / tool not available |
+| Agent | Test prompt | Expected |
+|---|---|---|
+| any | "Who am I in ServiceNow?" | Your ServiceNow user and groups (`sn_whoami`) |
+| itsm | "Show my open incidents" | List filtered to you (`sn_query`) |
+| itsm | "What's the latest on INC0010023?" | Record (`sn_get_record`) and comments/work notes (`sn_get_journal`), or an access-denied message |
+| itsm | "How many open P1 incidents are there by assignment group?" | `sn_aggregate` with `group_by` |
+| itsm | "What's the average reassignment count for P1s this month?" | `sn_aggregate` with `avg_fields` |
+| esc | "How do I reset my VPN password?" | Knowledge articles with links (`sn_search_knowledge`) |
+| esc | "What's waiting for my approval?" | `sn_my_approvals` |
+| csm | "Build a QBR deck for Acme for last quarter" | `sn_customer_qbr` summary ⚠️ (see below) |
+| cmdb | "Which Linux servers are in London?" | `sn_find_tables` → `sn_query` on `cmdb_ci_linux_server` |
+| itsm | "Close INC0010023" (read-only mode) | Refused / no write tool available |
 
 Use the **activity map** to see which MCP tool ran and with which inputs.
+
+⚠️ `sn_customer_qbr` returns a JSON summary plus the .pptx as an embedded MCP resource (base64 `blob`). Check whether your Copilot Studio version offers the file to the user. If it doesn't, the agent can still present the summary and talking points, and the deck can be generated from a desktop MCP client instead.
 
 ### 8.5 Agent settings
 - **Authentication:** Settings > Security > Authentication → **Authenticate with Microsoft**. This makes sure users are signed in to M365. The ServiceNow OAuth is separate and per user, handled by the MCP connection.
@@ -639,15 +661,17 @@ Use the **activity map** to see which MCP tool ran and with which inputs.
 
 ## 9. Phase 6 – Publish to Microsoft 365 Copilot and Teams
 
+For each agent:
+
 1. In Copilot Studio, select **Publish**.
 2. Under **Channels**, select **Teams and Microsoft 365 Copilot**, turn on **Make agent available in Microsoft 365 Copilot**, then select **Add**.
 3. Set availability:
    - **Pilot:** share with a security group, or choose "Show to my teammates and shared users".
    - **Org-wide:** "Show to everyone in my org" needs admin approval.
-4. **Admin approval:** in the Microsoft 365 admin center > Settings > Integrated apps (or Teams admin center > Manage apps), approve the agent and assign it to the pilot group.
+4. **Admin approval:** in the Microsoft 365 admin center > Settings > Integrated apps (or Teams admin center > Manage apps), approve the agent and assign it to its audience (for example the ITSM agent to IT staff, the employee agent to everyone).
 5. **User experience:**
-   - The user opens M365 Copilot and picks **ServiceNow Assistant** from the agents list (or @mentions it).
-   - On the first ServiceNow request, a sign-in card appears. The user signs in to ServiceNow once, and Copilot Studio caches and refreshes the token.
+   - The user opens M365 Copilot and picks the agent from the agents list (or @mentions it).
+   - On the first ServiceNow request, a sign-in card appears. The user signs in to ServiceNow once per agent connection, and Copilot Studio caches and refreshes the token.
 
 ---
 
@@ -658,25 +682,34 @@ Use the **activity map** to see which MCP tool ran and with which inputs.
 |---|---|---|
 | Identity | Per-user OAuth | ServiceNow OAuth app; Copilot tool uses user credentials; server in `SN_AUTH_MODE=user` |
 | Authorization | ServiceNow ACLs and roles | Existing ACLs apply per user (the real boundary) |
-| API scope | REST API Access Policies | Limit to Table/Stats APIs and specific tables |
-| Table surface | Server allowlist | `SN_ALLOWED_TABLES` (second layer behind ACLs) |
-| Tool surface | Read-only first, disable unneeded tools | `SN_READ_ONLY=true` (write tools not registered); disable tools in Copilot Studio |
-| Writes | Human confirmation | `readOnlyHint`/`destructiveHint` annotations plus agent instructions; no delete tool exists |
-| Input validation | Regex-checked identifiers | Table and field names and sys_ids are validated before use; `limit` capped at 100 |
-| Network | Static egress IP | NAT Gateway → ServiceNow IP Access Control |
-| Edge | WAF and rate limiting | Front Door WAF / APIM |
+| API scope | REST API Access Policies | Limit to Table, Stats and Knowledge APIs and specific tables |
+| Table surface | Server allowlist and deny list | `SN_ALLOWED_TABLES` (names or `prefix*`), `SN_DENIED_TABLES`; each profile narrows further |
+| Field surface | Field deny list | `SN_DENIED_FIELDS`: never returned, queried, grouped, sorted or written; inherited by child tables |
+| Dot-walking | Every hop checked | With any restriction set, `caller_id.email` etc. must land on allowed tables and fields (resolved through `sys_dictionary`; fails closed). `RLQUERY` is refused. |
+| Query scripts | `javascript:` allowlist | Only current-user and date helpers (Appendix B) |
+| Tool surface | Profiles, read-only first | Each profile registers ≤ 20 tools; `SN_READ_ONLY=true` registers no write tools; disable more in Copilot Studio |
+| Writes | Narrow by default | Write groups (`SN_WRITE_TOOLS`); generic writes only to `SN_WRITABLE_TABLES`; every field checked against the dictionary (unknown, read-only, system and denied fields refused); comments only on `task` tables; approvals only on the user's own pending approvals |
+| Writes | Human confirmation | `readOnlyHint`/`destructiveHint` annotations plus tool descriptions and instructions that require confirmation; no delete tool exists |
+| Input validation | Regex-checked identifiers | Table and field names, sys_ids and record numbers validated before use; `limit` capped (100 for queries); encoded queries ≤ 4,000 chars; 1 MiB request body |
+| Output | Truncation | Long text cut to 2,000 characters in records and 4,000 in journal entries |
+| Abuse | Rate limits | Server: `MCP_RATE_LIMIT` per caller per replica; ServiceNow inbound REST rate limits; gateway limit |
+| Network | Static egress IP; HTTPS only | NAT Gateway → ServiceNow IP Access Control; `SN_INSTANCE` must be `https`; redirects never followed with a token |
+| Edge | WAF | Front Door WAF / APIM |
 | Secrets | None on the server | Client secret lives only in the Copilot Studio connection; tokens are never logged (hash only) |
-| Abuse | Rate limits | ServiceNow inbound REST rate limit rules plus a gateway limit |
-| Audit | Per-call logs | Server `tool_call` JSON lines → Log Analytics → Sentinel; ServiceNow transaction log |
-| Supply chain | Pinned versions | Tagged git builds, `bun.lock` committed, ACR image scanning (Defender for Containers) |
+| Audit | Per-call logs | Server `tool_call` JSON lines (profile, user, tool, outcome, written field names) → Log Analytics → Sentinel; ServiceNow transaction log |
+| Supply chain | Pinned versions | Tagged git builds, `bun.lock` committed, Bun image pinned (`oven/bun:1.4.5`), ACR image scanning (Defender for Containers) |
 
-### 10.2 Tables to keep out of scope (examples)
-`sys_user_has_role`, `sys_properties`, `sys_script*`, `sn_hr_*`, `sn_si_*` (security incidents), `sys_audit`, and any table holding PII or credentials. ServiceNow ACLs and REST API Access Policies are the source of truth. Because `SN_ALLOWED_TABLES` is an **allowlist**, these are excluded unless you add them. Without the allowlist, the model can read every table the user can, so always set it.
+### 10.2 Tables and fields to keep out of scope (examples)
+`sys_user_has_role`, `sys_properties`, `sys_script*`, `sn_hr_*`, `sn_si_*` (security incidents), `sys_audit`, `cmdb_ci_appl_secret`, and any table holding PII or credentials. ServiceNow ACLs and REST API Access Policies are the source of truth. Because `SN_ALLOWED_TABLES` is an **allowlist**, these are excluded unless you add them or a pattern matches them. Without the allowlist, the model can read every table the user can, so always set it (startup warns if you don't).
+
+Use `SN_DENIED_TABLES` for tables a broad pattern would otherwise match (`cmdb_ci*` matches `cmdb_ci_appl_secret`). Don't deny `sys_*` as a whole if any profile needs `sys_user` or `sys_user_group`: a deny always wins over the allowlist.
+
+Use `SN_DENIED_FIELDS` for sensitive fields on tables you do allow, for example `sys_user.mobile_phone`, `sys_user.home_phone`, `*.u_ssn`, or `task.work_notes` for an employee-facing deployment.
 
 ### 10.3 Microsoft-side governance
 - Power Platform DLP policies for the connector
 - Purview audit for Copilot interactions
-- Restrict agent sharing to approved groups
+- Restrict each agent's sharing to its approved groups
 - Review Copilot Studio analytics for unexpected tool use
 
 ---
@@ -684,60 +717,94 @@ Use the **activity map** to see which MCP tool ran and with which inputs.
 ## 11. Phase 8 – Operations
 
 ### 11.1 Monitoring and alerts
-Container stdout goes to Log Analytics. Example KQL:
+Container stdout goes to Log Analytics. Each `tools/call` writes one line:
+
+```json
+{"ts":"…","event":"tool_call","profile":"itsm","user_name":"abel.tuter","tool":"sn_update_record","table":"incident","status":200,
+ "is_error":false,"sys_id":"…","fields":["short_description"],"ms":412}
+```
+
+`status` is the HTTP status of `/mcp`, which is 200 even when the tool failed. Use `is_error`, `error_kind` (`invalid_input`, `auth`, `acl`, `not_found`, `rate_limit`, `bad_request`, `timeout`, `network`, `upstream`, `internal`, `mcp_rate_limit`, `unauthorized`) and `sn_status` (the ServiceNow HTTP status; `0` means no response). Writes log the record's `sys_id` and the field **names**, never the values. `table` comes from the `table` argument, so lookups by record number log no table.
+
+Example KQL:
 
 ```kusto
-// Tool calls by user (audit lines are JSON on stdout)
+// Tool calls and errors by profile, user and tool
 ContainerAppConsoleLogs_CL
 | where ContainerAppName_s == "ca-snow-mcp"
 | where Log_s has "\"event\":\"tool_call\""
 | extend j = parse_json(Log_s)
-| summarize calls = count(), errors = countif(tobool(j.is_error))  // status is the HTTP status: 200 even when a tool fails
-    by user = tostring(j.user_name), tool = tostring(j.tool), table = tostring(j.table), bin(TimeGenerated, 1h)
+| summarize calls = count(), errors = countif(tobool(j.is_error))
+    by profile = tostring(j.profile), user = tostring(j.user_name), tool = tostring(j.tool), bin(TimeGenerated, 1h)
 | order by calls desc
+```
+
+```kusto
+// Errors by kind (auth, acl, rate_limit, timeout, ...)
+ContainerAppConsoleLogs_CL
+| where ContainerAppName_s == "ca-snow-mcp" and Log_s has "\"event\":\"tool_call\""
+| extend j = parse_json(Log_s)
+| where tobool(j.is_error)
+| summarize count() by error_kind = tostring(j.error_kind), sn_status = toint(j.sn_status), bin(TimeGenerated, 10m)
+```
+
+```kusto
+// Writes: who changed which record and which fields
+ContainerAppConsoleLogs_CL
+| where ContainerAppName_s == "ca-snow-mcp" and Log_s has "\"event\":\"tool_call\""
+| extend j = parse_json(Log_s)
+| where tostring(j.tool) in ("sn_create_record","sn_update_record","sn_add_comment","sn_add_work_note","sn_approve","sn_reject")
+| project TimeGenerated, profile = tostring(j.profile), user = tostring(j.user_name), tool = tostring(j.tool),
+    table = tostring(j.table), sys_id = tostring(j.sys_id), fields = j.fields, ok = not(tobool(j.is_error))
 ```
 
 Suggested alerts:
 | Alert | Condition |
 |---|---|
 | Replica unhealthy / restarts | Container App restart count > 3 in 15 min |
+| Startup warnings | Any `servicenow-mcp:` warning line after a deployment |
 | Auth failures spike | `error_kind in ("auth", "unauthorized")` > N in 10 min (ServiceNow 401s and `/mcp` 401s) |
+| ACL denials | `error_kind == "acl"` > N per user per hour (users trying things they can't do) |
 | Unusual volume | Calls per user > N per hour |
-| ServiceNow 429s | `error_kind == "rate_limit"` (instance) or `"mcp_rate_limit"` (this server's `MCP_RATE_LIMIT`) |
-| `unresolved` users | `user_name == "unresolved"` (token valid for tools but `sn_whoami` lookup failing) |
+| Rate limiting | `error_kind == "rate_limit"` (instance) or `"mcp_rate_limit"` (this server's `MCP_RATE_LIMIT`) |
+| Timeouts | `error_kind == "timeout"` > N in 10 min (ServiceNow slower than 30 s) |
+| `unresolved` users | `user_name == "unresolved"` (token valid for tools but the `sys_user` lookup failing) |
 
 ### 11.2 Health probes
-Use HTTP probes on `GET /health` (port 8080) for liveness and readiness. Add an external synthetic check that expects `401` from `POST /mcp` without a token. A `401` means the app is up and auth is enforced.
+Use HTTP probes on `GET /health` (port 8080) for liveness and readiness. Add an external synthetic check that expects `401` from `POST /mcp/<profile>` without a token. A `401` means the app is up, the profile is served and auth is enforced.
 
 ### 11.3 Scaling
 - The server is **stateless**: each request gets a new `McpServer` and transport, and tokens live in Copilot Studio. You can scale out freely, and restarts or deployments don't force users to reconnect.
+- The metadata cache, the audit user cache and the rate limiter are **per replica**. More replicas mean a few more metadata lookups after scale-out, and an effective per-user limit of `MCP_RATE_LIMIT × replicas`.
 - ServiceNow API latency is the bottleneck, not the server. Scale on HTTP concurrency (for example 50 concurrent requests per replica).
 - Keep `min-replicas ≥ 1` to avoid cold-start timeouts in Copilot.
-- The `resolveUser` cache is per replica. That only costs an extra lookup per replica.
+- ⚠️ The server doesn't drain in-flight requests on shutdown yet, so a revision swap can cut off a call in progress. Copilot usually retries; schedule deployments outside peak hours.
 
 ### 11.4 Secret rotation
 1. Generate a new client secret in the ServiceNow OAuth app.
-2. Update the Client Secret in the Copilot Studio MCP tool's OAuth configuration, then republish the agent.
+2. Update the Client Secret in every agent's MCP tool OAuth configuration, then republish the agents.
 3. Users may need to sign in again if their existing refresh tokens are invalidated.
 4. The server needs no change. If you use the optional `MCP_TOKEN` (service mode only), rotate it in Key Vault and restart the revision.
 
 ### 11.5 Upgrades
 ```bash
-git tag v1.1.0 && git push --tags
-az acr build -r $ACR -t snow-mcp:1.1.0 .
+# bump "version" in package.json, then:
+git tag v0.3.0 && git push --tags
+az acr build -r $ACR -t snow-mcp:0.3.0 .
 # Deploy to the test app / sub-prod first, run the section 7 and 8.4 tests, then:
-az containerapp update -g $RG -n $APP --image $ACR.azurecr.io/snow-mcp:1.1.0
+az containerapp update -g $RG -n $APP --image $ACR.azurecr.io/snow-mcp:0.3.0
+curl -s $BASE/health | jq .version
 ```
-Use Container Apps **revisions** (multiple revision mode plus traffic splitting) if you want blue/green deployment. Keep MCP SDK, Hono and `@hono/mcp` updates in their own releases, and retest Streamable HTTP after each one.
+Use Container Apps **revisions** (multiple revision mode plus traffic splitting) if you want blue/green deployment. Keep MCP SDK, Hono and `@hono/mcp` updates in their own releases, and retest Streamable HTTP after each one. After an upgrade, compare the `startup` line's tool lists with the previous release: new tools may appear in a profile, and Copilot Studio may need the tool list refreshed.
 
 ### 11.6 Environments
-| Env | ServiceNow | Azure | Copilot Studio |
-|---|---|---|---|
-| Local | PDI, service mode | `bun --hot index.ts` | MCP Inspector / Claude Code |
-| Dev/Test | Sub-prod instance | `rg-snow-mcp-dev` | Dev environment |
-| Prod | Prod instance | `rg-snow-mcp-prod` | Prod environment |
+| Env | ServiceNow | Azure | Copilot Studio | Profiles |
+|---|---|---|---|---|
+| Local | PDI, service mode | `bun run dev` | MCP Inspector / Claude Code | all, including `default` |
+| Dev/Test | Sub-prod instance | `rg-snow-mcp-dev` | Dev environment | all, including `default` |
+| Prod | Prod instance | `rg-snow-mcp-prod` | Prod environment | only those with agents |
 
-Each environment gets its own ServiceNow OAuth app, hostname and Copilot connection.
+Each environment gets its own ServiceNow OAuth app, hostname and Copilot connections.
 
 ---
 
@@ -745,24 +812,34 @@ Each environment gets its own ServiceNow OAuth app, hostname and Copilot connect
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Container exits immediately | `SN_INSTANCE` missing; service mode without credentials; `MCP_TOKEN` set in user mode | Fix env vars and check the logs |
+| Container exits immediately | `SN_INSTANCE` missing or not `https`; service mode without credentials; `MCP_TOKEN` set in user mode; invalid value in `MCP_PROFILES`, `SN_WRITE_TOOLS`, `SN_READ_ONLY`, `MCP_RATE_LIMIT` | Read the `servicenow-mcp:` line in the logs and fix the env var |
+| `/mcp/<profile>` returns 404 | Profile not in `MCP_PROFILES` (or misspelled); `/mcp` itself when `default` isn't served | Add it to `MCP_PROFILES`, or use the right path |
 | `/mcp` returns 401 for all Copilot calls | Copilot not sending a token (connection not created, or maker credentials misconfigured) | Recreate the connection; check *User credentials* |
+| HTTP 429 with "Rate limit exceeded: at most N tool calls per minute" | This server's `MCP_RATE_LIMIT` | Raise it (or `0` to turn off) if legitimate; check for a looping agent |
 | `invalid_token` on Table API calls | ServiceNow OAuth app is "Securely scoped" (Zurich and later) | Add REST API Access Policies or set Broadly scoped |
-| `401 Required to provide Auth information` | Token expired and not refreshed, or (service mode) basic auth restricted | Check Copilot Studio Refresh URL; for service mode add `snc_basic_auth_api_access` |
-| ServiceNow login shows redirect URI error | Redirect URL mismatch | ServiceNow redirect must exactly equal the Copilot Studio callback URL |
+| `ServiceNow 401 … sign in to ServiceNow again` | Token expired and not refreshed, or (service mode) basic auth restricted | Check the Copilot Studio Refresh URL; for service mode add `snc_basic_auth_api_access` |
+| ServiceNow login shows redirect URI error | Redirect URL mismatch | Add each agent's exact Copilot Studio callback URL to the OAuth app |
 | Copilot Studio connection fails after login | Token exchange rejected (client auth method or PKCE) | Check client ID/secret and token URL; toggle PKCE on the OAuth app |
 | All users show as the same ServiceNow user | Tool configured with maker credentials | Set the tool to use end-user credentials |
 | Tools not visible in Copilot Studio | Generative orchestration off, or DLP blocking | Turn it on; adjust the DLP policy |
-| Responses hang / time out | Gateway buffering streaming responses; cold start | Disable buffering; min replicas ≥ 1; raise timeouts |
-| 403 from ServiceNow | User lacks role or ACL, or IP Access Control is blocking | Check roles; allowlist the NAT egress IP |
-| 429 from ServiceNow | Inbound REST rate limit hit | Tune rate limits; tighten agent instructions (smaller queries, `sn_aggregate`) |
-| Query returns everything | Invalid field in `query`; ServiceNow ignores invalid conditions by default | Check field names with `sn_describe_table` |
+| A profile has fewer tools than expected | Its tables aren't in `SN_ALLOWED_TABLES` (purpose-built tools need theirs: `kb_knowledge`, `sysapproval_approver`, `sn_customerservice_case` + `customer_account`), or write settings | Compare `/health` and the `startup` line; extend the allowlist |
+| Write tools missing | `SN_READ_ONLY=true`; group not in `SN_WRITE_TOOLS`; generic tools need `SN_WRITABLE_TABLES` overlapping the profile's writable tables; `cmdb` never writes | Intended until set; read the startup warnings |
+| `Table "x" is not allowed.` | Not in `SN_ALLOWED_TABLES`, not in the profile's tables, or in `SN_DENIED_TABLES` | Add it to the env allowlist (and the profile in `src/profiles.ts` if needed) |
+| `"a.b" dot-walks into table "x", which is not allowed.` | A dot-walk lands on a table outside the allowlist | Allow that table, or query it directly |
+| `Can't check the dot-walked field …` | The user can't read `sys_dictionary` (dot-walks fail closed) | Grant read on `sys_dictionary` / `sys_db_object` |
+| `javascript:… is not allowed in queries` | A script expression outside the allowlist | Use the allowed helpers (Appendix B) or resolve the value first (`sn_whoami`) |
+| `Nothing was written. Fields …` | Unknown, read-only, system or denied field in `values` | Check names with `sn_describe_table`; nothing was changed |
+| Responses hang / time out | Gateway timeout below 30 s; cold start; slow ServiceNow | Raise gateway timeouts; min replicas ≥ 1; narrower queries (`error_kind: timeout`) |
+| `ServiceNow 403 …` | User lacks role or ACL, or IP Access Control is blocking | Check roles; allowlist the NAT egress IP |
+| `ServiceNow 429 …` | Inbound REST rate limit hit (after one retry) | Tune rate limits; tighten agent instructions (smaller queries, `sn_aggregate`) |
+| Query returns everything | Invalid field in `query`; ServiceNow ignores invalid conditions by default | Set `glide.invalid_query.returns_no_rows` (4.4); check field names with `sn_describe_table` |
 | `sn_describe_table` returns no fields | User can't read `sys_dictionary` / `sys_db_object`, or the table name is wrong | Grant read access; check the name with `sn_find_tables` |
-| `sn_get_choices` returns `[]` | Choices live on a parent table, or the field isn't a choice field | Try `task` for `state` |
-| `sn_whoami` fails but other tools work | `javascript:` blocked in encoded queries | Use a Scripted REST endpoint (see 3.3c) |
-| `Table "x" is not allowed` | Not in `SN_ALLOWED_TABLES` | Add it and update the Container App |
-| Write tools missing | `SN_READ_ONLY=true` | Intended. Set `false` when you're ready for writes |
-| Large or slow responses | No `fields`, or a high `limit` | Pass `fields` and a smaller `limit` (instructions) |
+| `sn_get_choices` returns no choices | Not a choice field, or choices are on a table outside the hierarchy | Parent tables are already checked; confirm the field type with `sn_describe_table` |
+| `sn_get_record` by number: `Don't know which table uses the prefix …` | Custom prefix not in `sys_number` or the user can't read `sys_number` | Pass `table` as well, or grant read on `sys_number` |
+| `sn_search_knowledge` returns `source: "table"` | Knowledge API plugin off, or refused by Access Policies | Fine as a fallback; enable `sn_km_api` for ranked results |
+| `sn_get_journal` returns `format: "text"` | User can't read `sys_journal_field` | Fine as a fallback; grant read for structured entries |
+| `sn_whoami` fails but other tools work | `javascript:` blocked in encoded queries on the instance | Add a small Scripted REST endpoint for the current user and point `sn_whoami` at it |
+| Large or slow responses | No `fields`, or a high `limit` | Pass `fields` and a smaller `limit`; long text is already truncated |
 
 ---
 
@@ -771,46 +848,49 @@ Each environment gets its own ServiceNow OAuth app, hostname and Copilot connect
 ### 13.1 Phased rollout
 | Phase | Duration | Scope | Exit criteria |
 |---|---|---|---|
-| 0. Build | 1 week | Server code changes (3.3), local tests, Azure infra, sub-prod ServiceNow, read-only | Section 7 tests pass |
-| 1. Pilot | 2–3 weeks | 10–25 IT users, read-only, Copilot | No auth issues; useful answers; logs reviewed |
-| 2. Expand | 2–4 weeks | Broader IT and service desk; selected writes (for example add work notes, via a narrow domain tool) | Write confirmations working; no ACL bypasses |
-| 3. Prod | Ongoing | Prod instance, org groups, alerts, runbook | Security sign-off; licensing confirmed |
+| 0. Build | 1 week | Deploy v0.2.0, Azure infra, sub-prod ServiceNow, read-only, one or two profiles | Section 7 tests pass |
+| 1. Pilot | 2–3 weeks | 10–25 IT users on the `itsm` agent (and/or a small group on `esc`), read-only | No auth issues; useful answers; logs reviewed |
+| 2. Expand | 2–4 weeks | Broader IT and service desk; employees on `esc`; narrow writes (`comments`, `approvals`) | Write confirmations working; no ACL bypasses |
+| 3. Prod | Ongoing | Prod instance, generic writes where justified, `csm`/`cmdb` agents, alerts, runbook | Security sign-off; licensing confirmed |
 
 ### 13.2 Go-live checklist
-**Server code**
-- [ ] `SN_AUTH_MODE=user` path implemented and tested; `MCP_TOKEN` refused in user mode
-- [ ] `sn_whoami` tool added
-- [ ] Audit logging logs user, tool and table, never tokens
-- [ ] Code reviewed; release tagged; `bun.lock` committed
+**Server**
+- [ ] Deployed from a tagged release; `/health` shows the expected `version`
+- [ ] `bun test` and `bun check` pass on that tag; `bun.lock` committed
+- [ ] Startup line shows the expected tools per profile and no unexpected warnings
 
 **ServiceNow**
-- [ ] OAuth app created, redirect URL = prod Copilot Studio callback URL
-- [ ] REST API Access Policies scoped to the required APIs and tables (including `sys_db_object`, `sys_dictionary`, `sys_choice`, `sys_user`)
-- [ ] Users can read the schema tables (or schema tools are turned off)
+- [ ] OAuth app created; redirect URL includes every prod agent's Copilot Studio callback URL
+- [ ] REST API Access Policies cover the Table, Stats (and optionally Knowledge) APIs, the profile tables and the metadata tables in 4.3
+- [ ] Users can read the metadata tables (or the affected tools are turned off)
+- [ ] `glide.invalid_query.returns_no_rows` decided and tested
 - [ ] Inbound REST rate limits configured
 - [ ] IP Access Control allows the NAT egress IP (if used)
 - [ ] Licensing position confirmed in writing by the account team
 
 **Azure**
 - [ ] Image built from a pinned tag and scanned
-- [ ] `SN_AUTH_MODE=user`, `SN_READ_ONLY=true`, `SN_ALLOWED_TABLES` set
+- [ ] `SN_AUTH_MODE=user`, `SN_READ_ONLY` as planned, `SN_ALLOWED_TABLES` / `SN_DENIED_TABLES` / `SN_DENIED_FIELDS` set
+- [ ] `MCP_PROFILES` lists only the profiles with agents (no `default` in prod)
+- [ ] Write settings (`SN_WRITE_TOOLS`, `SN_WRITABLE_TABLES`) match the phase
 - [ ] Custom domain and managed certificate bound
 - [ ] HTTP probes on `/health`; min replicas ≥ 1; logs flowing to Log Analytics
 - [ ] Alerts configured
-- [ ] WAF or gateway in place (prod), with streaming buffering off and `Authorization` passed through
+- [ ] WAF or gateway in place (prod), with `Authorization` passed through and timeouts above 30 s
 
 **Copilot**
 - [ ] DLP allows the connector
-- [ ] Generative orchestration on
-- [ ] MCP tool uses Manual OAuth against ServiceNow and **end-user** credentials
+- [ ] Generative orchestration on for each agent
+- [ ] Each agent's MCP tool points at its profile URL, uses Manual OAuth against ServiceNow and **end-user** credentials
 - [ ] Unneeded tools turned off
 - [ ] Agent instructions include write confirmation and query limits
-- [ ] Published to the Teams and M365 Copilot channel; admin-approved for the target group
+- [ ] Published to the Teams and M365 Copilot channel; admin-approved for each agent's audience
 
 **Validation**
 - [ ] `sn_whoami` returns the real user for at least 2 different test users
 - [ ] A user without access to a record gets denied
-- [ ] Audit log shows the correct `user_name` for each call
+- [ ] A table outside the profile is refused
+- [ ] Audit log shows the correct `profile` and `user_name` for each call
 - [ ] Read-only enforcement checked (or write confirmation checked)
 - [ ] A container restart doesn't force users to sign in again
 
@@ -819,92 +899,157 @@ Each environment gets its own ServiceNow OAuth app, hostname and Copilot connect
 - **Restart:** `az containerapp revision restart -g <rg> -n <app> --revision <rev>`
 - **Roll back:** `az containerapp update -g <rg> -n <app> --image <previous-tag>`
 - **Turn writes off:** `az containerapp update -g <rg> -n <app> --set-env-vars SN_READ_ONLY=true`
+- **Turn one area off:** remove it from `MCP_PROFILES` (its endpoint returns 404), or unpublish its agent
+- **Block a table or field now:** add it to `SN_DENIED_TABLES` / `SN_DENIED_FIELDS`
 - **Emergency disable:** set ingress to internal, or deactivate the ServiceNow OAuth app. Deactivating the OAuth app cuts all access immediately and invalidates every user's token.
 
 ---
 
 ## 14. Appendix A – Tools reference
 
-All tools return JSON as text. On failure they return `isError: true` with the ServiceNow error message so the model can correct itself.
+All tools return JSON as text, except `sn_customer_qbr`, which adds a file. On failure they return `isError: true` with a message the model can act on: either an input problem caught before ServiceNow was called, or the ServiceNow error plus a hint (for example "Don't retry; tell the user they don't have access" for a 403). Long text values are truncated (2,000 characters in records, 4,000 in journal entries). `display_value` is `true` (labels, the default), `false` (raw values) or `all` (both).
 
-### `sn_find_tables` (read)
-Searches tables by name or label.
+### Core read tools (every profile)
+
+#### `sn_whoami`
+No params. Returns `sys_id, user_name, name, email, title, department` for the current token's user, plus `groups: [{ sys_id, name }]` (use the ids for "my team" queries, e.g. `assignment_groupIN<ids>`).
+
+#### `sn_get_record`
+One record by number (the table is inferred from the prefix through `sys_number`) or by table + sys_id.
 
 | Param | Type | Default |
 |---|---|---|
-| `search` | string (min 2 chars) | – |
-| `limit` | 1–50 | 20 |
+| `number` | e.g. `INC0010023` | – |
+| `table` | string | required with `sys_id`; optional with `number` |
+| `sys_id` | 32-char hex | – |
+| `fields` | string[] (≤ 50, dot-walk allowed) | a default set |
+| `display_value` | enum | `true` |
 
-Returns `[{ name, label, extends }]`, filtered by the allowlist.
+Pass exactly one of `number` or `sys_id`. Returns `{ table, record }` (plus a `note` when the default field set was used).
 
-### `sn_describe_table` (read)
-Lists all fields on a table, including inherited ones (it walks `super_class`, for example `incident → task`).
-
-| Param | Type |
-|---|---|
-| `table` | string |
-
-Returns `{ table, hierarchy, fields: [{ name, label, type, reference?, mandatory?, read_only?, definedOn }] }`.
-
-### `sn_get_choices` (read)
-Returns the valid values for a choice field.
-
-| Param | Type |
-|---|---|
-| `table` | string |
-| `field` | string |
-
-Returns `[{ value, label }]`. If the result is empty, the choices may be defined on the parent table (try `task` for `state`).
-
-### `sn_query` (read)
-Queries any allowed table.
-
+#### `sn_query`
 | Param | Type | Default | Notes |
 |---|---|---|---|
 | `table` | string | – | |
-| `query` | string | – | Encoded query |
-| `fields` | string[] | all | Always pass this to keep responses small |
+| `query` | string (≤ 4,000) | – | Encoded query |
+| `fields` | string[] (≤ 50) | a default set | Pass this to keep responses small |
+| `order_by` | field | – | |
+| `order_desc` | boolean | `false` | |
 | `limit` | 1–100 | 20 | |
-| `offset` | ≥0 | 0 | For paging |
-| `display_value` | `true` \| `false` \| `all` | `true` | Labels vs raw values |
+| `offset` | ≥ 0 | 0 | For paging |
+| `display_value` | enum | `true` | |
 
 Returns `{ count, offset, hasMore, records }`.
 
-### `sn_get_record` (read)
-| Param | Type | Default |
-|---|---|---|
-| `table` | string | – |
-| `sys_id` | 32-char hex | – |
-| `fields` | string[] | all |
-| `display_value` | enum | `true` |
-
-### `sn_aggregate` (read)
-Counts records through the Aggregate (stats) API.
+#### `sn_aggregate`
+Counts and statistics through the Aggregate (stats) API.
 
 | Param | Type |
 |---|---|
 | `table` | string |
 | `query` | string (optional) |
-| `group_by` | string[] (optional) |
+| `group_by` | string[] (≤ 5, optional) |
+| `avg_fields`, `sum_fields`, `min_fields`, `max_fields` | string[] (≤ 10 each, optional) |
+| `having` | `{ aggregate: count\|avg\|sum\|min\|max, field, operator: > >= < <= = !=, value }` (optional) |
 | `display_value` | enum |
 
-### `sn_whoami` (read, added in 3.3c)
-No params. Returns `user_name, name, email, title, department` for the current token's user.
+Returns `{ count, avg?, sum?, min?, max? }`, or `{ groups: [{ count, <field>: value, ... }] }` sorted by count.
 
-### `sn_create_record` (write — only if `SN_READ_ONLY=false`)
+#### `sn_get_journal`
+A record's comments (customer-visible) and work notes (internal), newest first.
+
+| Param | Type | Default |
+|---|---|---|
+| `number` or `table` + `sys_id` | | – |
+| `type` | `all` \| `comments` \| `work_notes` | `all` |
+| `limit` | 1–100 | 20 |
+
+Returns `{ table, sys_id, number, entries: [{ type, at, by, text }] }`, or the journal fields as formatted text when `sys_journal_field` can't be read.
+
+#### `sn_search_knowledge` (needs `kb_knowledge` allowed)
+| Param | Type | Default |
+|---|---|---|
+| `query` | keywords (2–200 chars) | – |
+| `limit` | 1–20 | 5 |
+
+Returns `{ source: "knowledge_api" | "table", articles: [{ number, title, snippet, sys_id, link }] }`. Read a full article with `sn_get_record`.
+
+#### `sn_describe_table`
+Lists fields, including inherited ones.
+
+| Param | Type | Default |
+|---|---|---|
+| `table` | string | – |
+| `search` | text in name or label | – |
+| `include_inherited` | boolean | `true` |
+| `types` | string[], e.g. `["reference"]` | – |
+
+Returns `{ table, hierarchy, total, fields: [{ name, label, type, reference?, mandatory?, read_only?, definedOn }] }`. Denied fields are left out.
+
+#### `sn_get_choices`
 | Param | Type |
 |---|---|
 | `table` | string |
-| `values` | object of field → value |
+| `field` | string |
 
-### `sn_update_record` (write — only if `SN_READ_ONLY=false`)
-PATCH: only the given fields change.
+Returns `{ definedOn, choices: [{ value, label }] }`. Parent tables are checked automatically; labels use the user's language.
 
+### Profile-specific read tools
+
+#### `sn_find_tables` (`cmdb` and `default`)
+| Param | Type | Default |
+|---|---|---|
+| `search` | string (2–80 chars) | – |
+| `limit` | 1–50 | 20 |
+
+Returns `[{ name, label, extends }]`, filtered by the allowlist.
+
+#### `sn_my_approvals` (`esc` and `default`; needs `sysapproval_approver`)
+| Param | Type | Default |
+|---|---|---|
+| `limit` | 1–50 | 20 |
+
+Returns `[{ approval_sys_id, state, requested_on, due?, item: { table, number, short_description? } }]` for the current user's pending approvals (delegated approvals aren't included).
+
+#### `sn_customer_qbr` (`csm` and `default`; needs `sn_customerservice_case` and `customer_account`)
+Quarterly business review deck for one customer account: volume trend, priority/category mix, SLA compliance (when `task_sla` is allowed), resolution time, open backlog and next steps vs. the previous quarter.
+
+| Param | Type | Default |
+|---|---|---|
+| `account` | name (exact or partial), number or sys_id | – |
+| `quarter` | e.g. `2026-Q3` | current quarter to date |
+| `highlights` | string[] (≤ 6) | derived from the data |
+| `next_steps` | string[] (≤ 8) | suggested from the data |
+| `prepared_by` | name on the title slide | – |
+
+Returns a JSON summary plus the .pptx as an embedded resource (base64 `blob`).
+
+### Write tools (only when enabled; see 6.5)
+
+#### `sn_add_comment`, `sn_add_work_note` (group `comments`)
+| Param | Type |
+|---|---|
+| `number` or `table` + `sys_id` | |
+| `text` | string (1–4,000) |
+
+Only on tables that extend `task`.
+
+#### `sn_approve`, `sn_reject` (group `approvals`)
+| Param | Type |
+|---|---|
+| `approval_sys_id` or `number` (the item awaiting approval, e.g. `RITM0010001`) | |
+| `comment` | string; **required** for reject |
+
+Only acts on the current user's own pending approvals.
+
+#### `sn_create_record`, `sn_update_record` (group `generic`; `SN_WRITABLE_TABLES` only)
 | Param | Type |
 |---|---|
 | `table` | string |
-| `sys_id` | 32-char hex |
+| `sys_id` | 32-char hex (update only) |
 | `values` | object of field → value |
+
+Update is a PATCH: only the given fields change. Every key is checked against the dictionary first; unknown, read-only, system and denied fields are refused and nothing is written. Both return `{ table, sys_id, number, values }` with the values as ServiceNow stored them.
 
 There is intentionally **no delete tool**.
 
@@ -921,10 +1066,14 @@ There is intentionally **no delete tool**.
 | Starts with | `numberSTARTSWITHINC00` |
 | In list | `stateIN1,2,3` |
 | Empty / not empty | `assigned_toISEMPTY` / `assigned_toISNOTEMPTY` |
-| Dot-walk a reference | `assigned_to.user_name=abel.tuter` |
+| Dot-walk a reference | `assigned_to.user_name=abel.tuter` (each hop must be on an allowed table) |
 | Current user | `caller_id=javascript:gs.getUserID()` |
+| My groups | `assignment_group=javascript:getMyGroups()` |
+| Relative date | `opened_at>=javascript:gs.daysAgo(7)` or `opened_at>=javascript:gs.beginningOfThisMonth()` |
 | Date comparison | `sys_created_on>2026-12-01 00:00:00` |
-| Sort | `ORDERBYDESCsys_created_on` |
+| Sort | `ORDERBYDESCsys_created_on` (or `sn_query`'s `order_by` / `order_desc`) |
+
+**Allowed `javascript:` expressions:** `gs.getUserID()`, `gs.getUserName()`, `gs.getUser().getMyGroups()`, `gs.getUser().getID()`, `getMyGroups()`, `getMyAssignmentGroups()`, `gs.beginningOf…()` / `gs.endOf…()`, `gs.daysAgo(n)` and similar, and `gs.dateGenerate(…)`. Anything else is refused before the query reaches ServiceNow. Related-list conditions (`RLQUERY`) are refused while table or field restrictions are set.
 
 Tip: build a filter in a ServiceNow list view, right-click the breadcrumb and choose **Copy query**.
 
@@ -935,23 +1084,32 @@ Tip: build a filter in a ServiceNow list view, right-click the breadcrumb and ch
 ### 16.1 Container environment variables
 | Variable | Required | Default | Example / notes |
 |---|---|---|---|
-| `SN_INSTANCE` | Yes | – | `dev12345` or `https://contoso.service-now.com` (no trailing slash) |
+| `SN_INSTANCE` | Yes | – | `dev12345` or `https://contoso.service-now.com` (must be `https`) |
 | `SN_AUTH_MODE` | No | `service` | `user` for Copilot (forward the caller's bearer token) |
 | `SN_USER` / `SN_PASSWORD` | Service mode (one auth method) | – | Basic auth for the integration user |
 | `SN_TOKEN` | Service mode (one auth method) | – | OAuth access token; used instead of basic auth when set |
-| `SN_READ_ONLY` | No | `true` | `false` registers create/update tools |
-| `SN_ALLOWED_TABLES` | No (strongly recommended) | all tables | Comma-separated allowlist |
+| `SN_ALLOWED_TABLES` | No (strongly recommended) | all tables | Comma-separated names or prefix patterns (`cmdb_ci_*`); profiles intersect with it |
+| `SN_DENIED_TABLES` | No | none | Always blocked, even when the allowlist matches |
+| `SN_DENIED_FIELDS` | No | none | `table.field`, `prefix*.field` or `*.field`; inherited by child tables |
+| `SN_READ_ONLY` | No | `true` | Master switch: `false` lets the groups in `SN_WRITE_TOOLS` register |
+| `SN_WRITE_TOOLS` | No | `generic` | `generic`, `comments`, `approvals` (comma-separated); ignored while read-only |
+| `SN_WRITABLE_TABLES` | No | none | Tables the `generic` tools may write; empty = not registered |
+| `MCP_PROFILES` | No | all | `default,itsm,esc,csm,cmdb`; leave out `default` to serve only `/mcp/<name>` |
+| `MCP_RATE_LIMIT` | No | `120` | Tool calls per minute per caller token, per replica; `0` = off |
 | `MCP_TOKEN` | No | – | Service mode only; clients send `Authorization: Bearer <MCP_TOKEN>` |
-| `PORT` | No | `3000` | Set `8080` in the container |
+| `PORT` | No | `3000` | `8080` in the container (set by the Dockerfile) |
+
+Fixed in code (not configurable yet): ServiceNow timeout 30 s, one retry of GETs on 429/503, 1 MiB request body, Bun idle timeout 120 s, metadata cache per caller.
 
 ### 16.2 Key URLs
 | Purpose | URL |
 |---|---|
-| MCP endpoint (Copilot Studio Server URL) | `https://snow-mcp.contoso.com/mcp` |
+| MCP endpoints (Copilot Studio Server URL, one per agent) | `https://snow-mcp.contoso.com/mcp/itsm`, `/mcp/esc`, `/mcp/csm`, `/mcp/cmdb` |
+| Broad endpoint (dev/test only) | `https://snow-mcp.contoso.com/mcp` |
 | Health | `https://snow-mcp.contoso.com/health` |
 | ServiceNow authorize (Copilot Studio Authorization URL) | `https://<instance>.service-now.com/oauth_auth.do` |
 | ServiceNow token (Copilot Studio Token / Refresh URL) | `https://<instance>.service-now.com/oauth_token.do` |
-| OAuth redirect (ServiceNow OAuth app) | Copilot Studio callback URL shown in the MCP tool setup |
+| OAuth redirect (ServiceNow OAuth app) | Copilot Studio callback URL(s) shown in the MCP tool setup |
 
 ### 16.3 Azure resources created
 | Resource | Name (example) | Purpose |
@@ -962,7 +1120,7 @@ Tip: build a filter in a ServiceNow list view, right-click the breadcrumb and ch
 | Log Analytics | `law-snow-mcp` | Logs and audit |
 | Container Registry | `acrsnowmcpXXXX` | Images |
 | Managed identity | `id-snow-mcp` | ACR pull (and Key Vault, if used) |
-| Container Apps env / app | `cae-snow-mcp` / `ca-snow-mcp` | Runtime |
+| Container Apps env / app | `cae-snow-mcp` / `ca-snow-mcp` (optionally one app per profile) | Runtime |
 | (Optional) Key Vault | `kv-snow-mcp-XXXX` | Only for service-mode secrets |
 | (Optional) Front Door / APIM | — | WAF, rate limiting |
 
@@ -974,43 +1132,42 @@ Tip: build a filter in a ServiceNow list view, right-click the breadcrumb and ch
 - Copilot Studio – connect an existing MCP server: https://learn.microsoft.com/microsoft-copilot-studio/mcp-add-existing-server-to-agent
 - Azure Container Apps docs: https://learn.microsoft.com/azure/container-apps/
 - ServiceNow OAuth / REST API Access Policies: ServiceNow product docs for your release
+- This repo: [`README.md`](../README.md), [`RECOMMENDATIONS.md`](RECOMMENDATIONS.md), [`coolify_deployment.md`](coolify_deployment.md)
 
 ---
 
 ## 17. Appendix D – Extending the server
 
 ### 17.1 Add a tool
-Copy the pattern in 3.2. Good candidates:
-- **Attachments** – `GET /api/now/attachment?sysparm_query=table_sys_id=<id>`
-- **Journal / work notes** – query `sys_journal_field` with `element_id=<sys_id>`
-- **Domain tools** – for example `resolve_incident`, which sets `state`, `close_code` and `close_notes` in one call, or `add_work_note`. Models use narrow tools correctly more often, so prefer these when you first enable writes.
-- **Delete** – `DELETE /api/now/table/{table}/{sys_id}`, annotated `destructiveHint: true`, behind its own env flag. Not recommended for the Copilot agent.
+1. Create `src/tools/<name>.ts` exporting a `RegisterTool` (pattern in 3.2). Call `policy.assertRead` / `assertFields` / `assertQuery` (or `assertWrite`) before any ServiceNow call, and `call.audit({ sys_id, fields })` in write tools.
+2. Register it in `registerTools()` in `src/tools/index.ts`, behind a condition if it needs a specific table or write group.
+3. Add it to the `tools` list of each profile in `src/profiles.ts` that should have it. The profile test fails if a profile goes over 20 tools or names a tool that doesn't exist.
+4. Add tests in `test/tools.test.ts` against the mock ServiceNow.
 
-### 17.2 Add a resource
-If your client uses resources, expose table data as a resource template (example: the table hierarchy):
+Good candidates (see [`RECOMMENDATIONS.md`](RECOMMENDATIONS.md)):
+- **Narrow write tools**: `sn_resolve_incident` (sets `state`, `close_code` and `close_notes` in one call), assign to a group or person. Models use narrow tools correctly more often than the generic `sn_update_record`.
+- **Attachments**: `GET /api/now/attachment?sysparm_query=table_sys_id=<id>`
+- **Delete**: `DELETE /api/now/table/{table}/{sys_id}`, annotated `destructiveHint: true`, behind its own write group. Not recommended for the Copilot agents.
 
-```ts
-import { ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
+### 17.2 Add or change a profile
+Add an entry to `DEFINITIONS` in `src/profiles.ts` with a description, `tools`, `allowedTables`, optional `deniedTables`, `deniedFields`, `writableTables`, `writeTools`, and its own `instructions`. It's served at `/mcp/<name>` once it's in `MCP_PROFILES` (or when `MCP_PROFILES` is unset). Remember that the env allowlist must include the new profile's tables.
 
-server.registerResource(
-  "table-hierarchy",
-  new ResourceTemplate("servicenow://hierarchy/{table}", { list: undefined }),
-  { title: "Table hierarchy", mimeType: "application/json" },
-  async (uri, { table }) => ({
-    contents: [{ uri: uri.href, text: JSON.stringify(await tableHierarchy(sn, String(table))) }],
-  })
-);
-```
-Copilot Studio mainly uses tools. Resources are more useful for desktop clients.
+### 17.3 Planned server improvements
+Tracked in [`RECOMMENDATIONS.md`](RECOMMENDATIONS.md#suggested-order); the ones that affect this guide:
+- `SN_TIMEOUT_MS`: a configurable ServiceNow timeout, kept below Copilot Studio's own tool timeout
+- Graceful shutdown for rolling revisions (11.3)
+- A correlation ID per request, sent to ServiceNow, to trace a Copilot conversation into the transaction log
+- The resolved table in audit lines for lookups by number
+- A warning for unknown fields in encoded queries (until then, use 4.4)
 
-### 17.3 MCP OAuth discovery (other clients)
+### 17.4 MCP OAuth discovery (other clients)
 Copilot Studio uses Manual OAuth, so the server doesn't need OAuth discovery. Clients that expect MCP authorization discovery (`/.well-known/oauth-protected-resource`, dynamic client registration), such as some desktop clients, can't connect in user mode unless you add it. `@hono/mcp` includes helpers for this.
 
-### 17.4 Local stdio mode
-For a local-only setup, export `createServer` and `makeClient` from `index.ts`. Add a `stdio.ts` that reuses `createServer()` with `StdioServerTransport` from `@modelcontextprotocol/sdk/server/stdio.js`, then run `bun stdio.ts`. In stdio mode, log only to stderr.
+### 17.5 Local stdio mode
+For a local-only setup, add a `stdio.ts` that builds a client with `makeClient()` and a config with `loadConfig(Bun.env)`, then connects `createServer()` to `StdioServerTransport` from `@modelcontextprotocol/sdk/server/stdio.js`. Run it with `bun stdio.ts`. In stdio mode, log only to stderr.
 
-### 17.5 Other runtimes
-Because the server is built on Hono, the same code runs on Cloudflare Workers, Deno and similar runtimes. Replace `Bun.env` with the platform's env access and adjust the `export default`. You can also build a standalone binary with `bun build index.ts --compile --outfile servicenow-mcp`.
+### 17.6 Other runtimes
+Because the server is built on Hono, most of it runs on Cloudflare Workers, Deno and similar runtimes. Replace `Bun.env`, `Bun.CryptoHasher` and `Bun.sleep` with the platform's equivalents and adjust the `export default`. You can also build a standalone binary with `bun build index.ts --compile --outfile servicenow-mcp`.
 
 ---
 *Items marked ⚠️ depend on the specific version of the MCP SDK, Copilot Studio or your tenant configuration. Check them in Dev/Test before production.*

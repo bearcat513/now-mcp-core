@@ -114,7 +114,7 @@ All profiles share one process, metadata cache and per-caller rate limit. To iso
 | `sn_approve`, `sn_reject` | Write group `approvals`; reject needs a comment |
 | `sn_create_record`, `sn_update_record` | Write group `generic`, limited to `SN_WRITABLE_TABLES`. Return `{ table, sys_id, number, values }`. |
 
-There is no delete tool. Long text values are truncated (2,000 characters in records, 4,000 in journal entries). Appendix A of the guide describes the original seven tools.
+There is no delete tool. Long text values are truncated (2,000 characters in records, 4,000 in journal entries). Appendix A of the guide has the full parameter reference.
 
 ## Audit log
 

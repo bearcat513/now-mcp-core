@@ -30,7 +30,7 @@ Partly done (◐):
 - **M1**: `sys_id` and groups are done. Roles are left out on purpose, because `sys_user_has_role` is on the guide's keep-out list.
 - **K1**: the image is pinned to `oven/bun:1.4.5` and `@types/bun` to `1.4.5`. It isn't pinned by digest yet.
 - **K3**: tests added for redirects, timeouts, `display_value: "all"`, dot-walking, retries and rate limits. JSON-RPC batches and `MAX_ENTRIES` eviction are still untested.
-- **K6**: the guide's §11.1 KQL and alerts are fixed. Appendix A still describes only the original seven tools, and `glide.invalid_query.returns_no_rows` (S6) isn't documented yet.
+- **K6**: the guide is updated for v0.2.0: profiles, all 17 tools in Appendix A, the §11.1 KQL and alerts, and `glide.invalid_query.returns_no_rows` (S6) in §4.4. Only the CHANGELOG is left.
 - **N9**: hierarchy, dictionary, user language and number prefixes are cached per caller (token hash) for 10 minutes. Choice lists aren't cached.
 
 ---
@@ -204,4 +204,4 @@ Ordered roughly by value to a Copilot user. Read tools come first; write tools f
 5. **Operability before a wider pilot (P2):** K5 CI, V4 graceful shutdown (Container Apps and Coolify both do rolling replacements), C3 `SN_TIMEOUT_MS`, K2 Dockerfile `HEALTHCHECK` (the Coolify guide already suggests one), V5 trim `/health`, F4 table in audit lines, A5 correlation ID.
 6. **Answer quality (P2):** S6 unknown query fields (cheap now that the dictionary is cached), G2 group cap, D2/H2 choice metadata, F7, N7 `sn_get_related` for the `cmdb` profile.
 7. **Writes, carefully:** ~~S5, W1, W2~~ are done. Next: U3 preview, then W3/W4.
-8. **Later:** finish the ◐ items, guide Appendix A (still the original seven tools; now 17), F5/F6 profile config, then the P3 client-support work (X2 OAuth discovery, X3 stdio) as other clients come into scope.
+8. **Later:** finish the ◐ items, F5/F6 profile config, then the P3 client-support work (X2 OAuth discovery, X3 stdio) as other clients come into scope.
