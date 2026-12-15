@@ -10,7 +10,7 @@ The full plan (ServiceNow OAuth, Azure Container Apps, Copilot Studio) is in [`n
 
 - **Done:** every P0 and P1 item in the recommendations (dot-walk and field restrictions, `javascript:` allowlist, write allowlists, retries, actionable errors, per-caller rate limit, audit with `error_kind`), plus knowledge search, journals, approvals, the customer QBR deck and per-profile endpoints.
 - **Deployment guides:** [Azure Container Apps](notes/Custom__ServiceNow-MCP-Copilot-Azure-Implementation-Guide.md) (the main plan) and [Coolify](notes/coolify_deployment.md) (self-hosted).
-- **Next:** take the sample output out of git (the last open P1), then CI, graceful shutdown, a configurable ServiceNow timeout, a warning for unknown fields in encoded queries, update previews, and narrow write tools (resolve, assign). See [Suggested order](notes/RECOMMENDATIONS.md#suggested-order).
+- **Next:** take the sample output out of git (the last open P1) and tag `v0.2.0` (no release tags exist yet, but the Azure guide deploys from one), then CI, graceful shutdown, a configurable ServiceNow timeout, a warning for unknown fields in encoded queries, update previews, and narrow write tools (resolve, assign). See [Suggested order](notes/RECOMMENDATIONS.md#suggested-order).
 
 ## Quick start
 
@@ -22,7 +22,7 @@ curl localhost:3000/health
 bun run inspector           # Streamable HTTP → http://localhost:3000/mcp
 ```
 
-To use it from Claude Code: `claude mcp add --transport http servicenow http://localhost:3000/mcp` (or `…/mcp/itsm` for one [profile](#profiles)).
+To use it from Claude Code: `claude mcp add --transport http servicenow http://localhost:3000/mcp` (or `…/mcp/itsm` for one [profile](#profiles)). If `MCP_TOKEN` is set, add `--header "Authorization: Bearer $MCP_TOKEN"`.
 
 ## Layout
 
@@ -54,7 +54,7 @@ To use it from Claude Code: `claude mcp add --transport http servicenow http://l
 | `SN_USER` / `SN_PASSWORD` or `SN_TOKEN` | – | Service mode only |
 | `SN_ALLOWED_TABLES` | all tables | Comma-separated names or prefix patterns (`cmdb_ci_*`). Always set it. |
 | `SN_DENIED_TABLES` | none | Always blocked, even when the allowlist matches (e.g. `cmdb_ci_appl_secret`, `sys_*`) |
-| `SN_DENIED_FIELDS` | none | `table.field`, `prefix*.field` or `*.field`. Never returned, queried, grouped or written. A rule on a parent table covers its children (`task.work_notes` covers `incident`). |
+| `SN_DENIED_FIELDS` | none | `table.field`, `prefix*.field` or `*.field`. Never returned, queried, sorted, grouped or written. A rule on a parent table covers its children (`task.work_notes` covers `incident`). |
 | `SN_READ_ONLY` | `true` | Master switch: `false` lets the tools in `SN_WRITE_TOOLS` register |
 | `SN_WRITE_TOOLS` | `generic` | Write tool groups when writes are on: `generic` (create/update), `comments` (comments, work notes), `approvals` (approve, reject) |
 | `SN_WRITABLE_TABLES` | none | Tables the `generic` tools may write. Empty means `sn_create_record`/`sn_update_record` are not registered. |

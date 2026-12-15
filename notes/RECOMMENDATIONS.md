@@ -14,6 +14,8 @@ Suggested changes to the existing server and new features to add, based on a rev
 
 All P0 and P1 items are done. A few cheap P2/P3 items were done along the way: A4, A6, C4, Q3, Q4, R2, G3, D3 and V3. Since then, process-area **profiles** (§1.7, F1) and a QBR deck tool (`sn_customer_qbr`, not in the original list) have shipped, and a [Coolify deployment guide](coolify_deployment.md) was added. 140 tests pass, `bun check` is clean, and the read tools were checked against the dev PDI.
 
+Re-checked against the code on 2026-12-15: there are no code changes since v0.2.0, and the tool counts, profiles, config and limits in the README and guides match the source. `v0.2.0` hasn't been tagged in git yet, although the Azure guide (§6.1) deploys from that tag.
+
 Open: every earlier P0 and P1 item is closed. One new P1 turned up in this review: F2 (sample QBR decks and a customer-health infographic are committed to git). The remaining work is P2/P3; see [Suggested order](#suggested-order).
 
 Decisions made while implementing:
@@ -200,7 +202,7 @@ Ordered roughly by value to a Copilot user. Read tools come first; write tools f
 1. ~~**Before widening the pilot (P0):** S1 dot-walk bypass, A1 audit and KQL fix.~~ Done.
 2. ~~**Quick wins (P1):** A2, C1, C2, S2–S5, Q1, R1/N1, G1, D1, H1, M1, U1, U2, V1, K1, N2, N3, N4.~~ Done.
 3. ~~**Profiles:** F1.~~ Done.
-4. **Now (small, P1):** F2 remove the sample decks and infographic from git. ~~F3~~ done.
+4. **Now (small, P1):** F2 remove the sample decks and infographic from git, and tag `v0.2.0`. ~~F3~~ done.
 5. **Operability before a wider pilot (P2):** K5 CI, V4 graceful shutdown (Container Apps and Coolify both do rolling replacements), C3 `SN_TIMEOUT_MS`, K2 Dockerfile `HEALTHCHECK` (the Coolify guide already suggests one), V5 trim `/health`, F4 table in audit lines, A5 correlation ID.
 6. **Answer quality (P2):** S6 unknown query fields (cheap now that the dictionary is cached), G2 group cap, D2/H2 choice metadata, F7, N7 `sn_get_related` for the `cmdb` profile.
 7. **Writes, carefully:** ~~S5, W1, W2~~ are done. Next: U3 preview, then W3/W4.

@@ -413,6 +413,8 @@ cd servicenow-mcp
 git checkout v0.2.0     # deploy tagged, reviewed builds only
 ```
 
+The repo has no release tags yet. Create the first one from the reviewed `main` commit before you deploy: `git tag v0.2.0 && git push --tags`.
+
 ### 6.2 Build the image in ACR
 ```bash
 az acr build -r $ACR -t snow-mcp:0.2.0 .
