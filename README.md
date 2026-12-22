@@ -1,8 +1,8 @@
 # servicenow-mcp
 
-A small ServiceNow MCP server (Bun + Hono + the official MCP TypeScript SDK) that Microsoft 365 Copilot uses through a Copilot Studio agent. It forwards each caller's own ServiceNow OAuth token, so every call runs as the real user under ServiceNow ACLs. The server stores no tokens or sessions; the only state it keeps is a short-lived, per-caller cache of table metadata.
+A small ServiceNow MCP server (Bun + Hono + the official MCP TypeScript SDK). In `user` auth mode it forwards each caller's own ServiceNow OAuth token, so every call runs as the real user under ServiceNow ACLs. The server stores no tokens or sessions; the only state it keeps is a short-lived, per-caller cache of table metadata.
 
-Deployment guides: [Azure Container Apps with Copilot Studio](notes/Custom__ServiceNow-MCP-Copilot-Azure-Implementation-Guide.md) (ServiceNow OAuth, hosting, agent setup) and [Coolify](notes/coolify_deployment.md) (self-hosted). [`notes/RECOMMENDATIONS.md`](notes/RECOMMENDATIONS.md) is the review log of hardening and feature work.
+[`notes/RECOMMENDATIONS.md`](notes/RECOMMENDATIONS.md) is the review log of hardening and feature work.
 
 ## Status
 
@@ -39,7 +39,7 @@ To use it from Claude Code: `claude mcp add --transport http servicenow http://l
 | `src/rate-limit.ts` | Per-caller token bucket |
 | `src/app.ts` | Hono app: `/health`, audit, auth, rate limit, stateless `/mcp` and `/mcp/<profile>` |
 | `test/` | `bun test` suites against a mocked ServiceNow |
-| `notes/` | Deployment guides, Claude Desktop setup, developer toolkit how-to, recommendations, and sample output (QBR decks, a customer-health infographic). Not copied into the image. |
+| `notes/` | Implementation and deployment guides, Claude Desktop setup, developer toolkit how-to, recommendations, and sample output (QBR decks, a customer-health infographic). Not copied into the image. |
 
 ## Configuration
 
@@ -71,7 +71,7 @@ Startup prints a warning for risky or contradictory settings (no allowlist, gene
 
 ## Profiles
 
-Each process area gets its own endpoint, with a small tool set (at most 21, enforced by `test/profiles.test.ts`), its own table allowlist and its own server instructions. In Copilot Studio, create one agent per process area and point it at that area's URL. All of them use the same OAuth connection.
+Each process area gets its own endpoint, with a small tool set (at most 21, enforced by `test/profiles.test.ts`), its own table allowlist and its own server instructions. Point each MCP client or agent at its area's URL; all of them can share one OAuth connection.
 
 | Endpoint | Profile | Tools (with every write group on) | Tables |
 |---|---|---|---|
@@ -92,7 +92,7 @@ A profile can only **narrow** the env config, never widen it:
 
 So, for example, `/mcp/csm` only gets `sn_create_record`/`sn_update_record` when `SN_WRITABLE_TABLES` includes `sn_customerservice_case`. When `MCP_PROFILES` names a profile whose writable tables don't overlap `SN_WRITABLE_TABLES`, startup warns about it.
 
-All profiles share one process, metadata cache and per-caller rate limit. To isolate an area (its own scaling, network rules or env), run the same image as another Container App with `MCP_PROFILES=<name>`. `/health` and the startup log show each served profile's tools. To add a profile, add an entry to `PROFILES` in `src/profiles.ts`; the tests check that it stays at 21 tools or fewer and only names tools that exist.
+All profiles share one process, metadata cache and per-caller rate limit. To isolate an area (its own scaling, network rules or env), run the same image as a separate deployment with `MCP_PROFILES=<name>`. `/health` and the startup log show each served profile's tools. To add a profile, add an entry to `PROFILES` in `src/profiles.ts`; the tests check that it stays at 21 tools or fewer and only names tools that exist.
 
 ## Tools
 
@@ -134,7 +134,7 @@ Served only at `/mcp/dev` (never at `/mcp`). The full how-to (setup, roles, work
 
 Switching works the way the application and update set pickers do: it sets the caller's `apps.current_app`, `sys_update_set` and `updateSetForScope<scope>` preferences, which every new REST session reads. The integration user (service mode) or the signed-in user (user mode) needs the developer roles for the scopes involved (`admin` or the app's delegated developer roles) and read access to `sys_update_xml`.
 
-Deletes are limited to application files. Long text values are truncated (2,000 characters in records, 4,000 in journal entries). Appendix A of the guide has the full parameter reference.
+Deletes are limited to application files. Long text values are truncated (2,000 characters in records, 4,000 in journal entries). [`notes/developer-toolset.md`](notes/developer-toolset.md) has the full how-to.
 
 ## Audit log
 
