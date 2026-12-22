@@ -24,6 +24,27 @@ test("sends JSON bodies", async () => {
   expect(mock.calls[0]!.body).toEqual({ short_description: "hi" });
 });
 
+test("sends binary bodies with their content type and reads byte responses", async () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const mock = mockServiceNow({
+    "POST /api/now/attachment/file": { sys_id: "a1" },
+    "/api/now/attachment/a1/file": () => ({ body: png, headers: { "content-type": "image/png" } }),
+  });
+  const sn = makeClient(BASE, "Bearer t", mock.fetch);
+  expect(await sn("/api/now/attachment/file", { method: "POST", binary: { data: png, contentType: "image/png" } })).toEqual({ sys_id: "a1" });
+  expect(mock.calls[0]!.headers.get("content-type")).toBe("image/png");
+  expect(mock.calls[0]!.body).toEqual(png);
+  const file = await sn("/api/now/attachment/a1/file", { responseType: "bytes" });
+  expect([...file.data]).toEqual([...png]);
+  expect(file.contentType).toBe("image/png");
+});
+
+test("DELETE with an empty 204 response returns undefined", async () => {
+  const mock = mockServiceNow({ "DELETE /api/now/table/sp_theme/x": () => ({ status: 204, body: null }) });
+  const sn = makeClient(BASE, "Bearer t", mock.fetch);
+  expect(await sn("/api/now/table/sp_theme/x", { method: "DELETE" })).toBeUndefined();
+});
+
 test("throws ServiceNowError with the ServiceNow message and a hint on non-2xx", async () => {
   const mock = mockServiceNow({
     "/api/now/table/incident": () => ({

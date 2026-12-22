@@ -56,7 +56,7 @@ To use it from Claude Code: `claude mcp add --transport http servicenow http://l
 | `SN_DENIED_TABLES` | none | Always blocked, even when the allowlist matches (e.g. `cmdb_ci_appl_secret`, `sys_*`) |
 | `SN_DENIED_FIELDS` | none | `table.field`, `prefix*.field` or `*.field`. Never returned, queried, sorted, grouped or written. A rule on a parent table covers its children (`task.work_notes` covers `incident`). |
 | `SN_READ_ONLY` | `true` | Master switch: `false` lets the tools in `SN_WRITE_TOOLS` register |
-| `SN_WRITE_TOOLS` | `generic` | Write tool groups when writes are on: `generic` (create/update), `comments` (comments, work notes), `approvals` (approve, reject) |
+| `SN_WRITE_TOOLS` | `generic` | Write tool groups when writes are on: `generic` (create/update), `comments` (comments, work notes), `approvals` (approve, reject), `development` (the [development toolkit](#development-toolkit), served only at `/mcp/dev`; sub-production instances only) |
 | `SN_WRITABLE_TABLES` | none | Tables the `generic` tools may write. Empty means `sn_create_record`/`sn_update_record` are not registered. |
 | `MCP_RATE_LIMIT` | `120` | Tool calls per minute per caller token, per replica. `0` turns it off. |
 | `MCP_PROFILES` | all | Comma-separated [profiles](#profiles) to serve, e.g. `itsm,esc`. `default` is the one at `/mcp`; leave it out to serve only the named endpoints. |
@@ -84,6 +84,7 @@ Each process area gets its own endpoint, with a small tool set (at most 20, enfo
 | `/mcp/esc` | Employee self-service | core + my approvals, approve, reject, comment (≤ 12) | requests/RITMs/catalog tasks, incident, approvals, people |
 | `/mcp/csm` | Customer service | core + QBR, comment, work note, create/update (≤ 13) | `sn_customerservice_*`, accounts, contacts, SLAs, contracts, people |
 | `/mcp/cmdb` | CMDB (read-only) | core + find tables (9) | `cmdb_ci*`, `cmdb_rel_ci`, `task_ci`, people |
+| `/mcp/dev` | Story-driven development and configuration (sub-prod) | get record, query, journal, schema tools + the 14 `sn_dev_*` tools (20) | everything `SN_ALLOWED_TABLES` allows, minus credential tables |
 
 Core (every profile): `sn_whoami`, `sn_get_record`, `sn_query`, `sn_aggregate`, `sn_get_journal`, `sn_search_knowledge`, `sn_describe_table`, `sn_get_choices`. "People" is `sys_user`, `sys_user_group`, `cmn_location`, `cmn_department` and `core_company`. All profiles also read `kb_knowledge`.
 
@@ -114,7 +115,29 @@ All profiles share one process, metadata cache and per-caller rate limit. To iso
 | `sn_approve`, `sn_reject` | Write group `approvals`; reject needs a comment |
 | `sn_create_record`, `sn_update_record` | Write group `generic`, limited to `SN_WRITABLE_TABLES`. Return `{ table, sys_id, number, values }`. |
 
-There is no delete tool. Long text values are truncated (2,000 characters in records, 4,000 in journal entries). Appendix A of the guide has the full parameter reference.
+### Development toolkit
+
+Served only at `/mcp/dev` (never at `/mcp`). The full how-to (setup, roles, workflow, prompts, troubleshooting) is in [`notes/developer-toolset.md`](notes/developer-toolset.md). Point it at a **sub-production** instance whose stories (`rm_story`) are synced from production, and the agent can build a story's requirements, track its work in scrum tasks and package it in update sets. The read tools appear whenever `rm_story` and `sys_update_set` are readable; the write tools need `SN_READ_ONLY=false` and `development` in `SN_WRITE_TOOLS`. They don't use `SN_WRITABLE_TABLES`: each tool writes only its own tables (scrum tasks, story work notes, update sets, the caller's own `sys_user_preference` rows, any application file, meaning any table extending `sys_metadata` except ACLs, plus attachments on them and `sys_update_xml` when moving changes), still within `SN_ALLOWED_TABLES`/`SN_DENIED_TABLES`.
+
+| Tool | What |
+|---|---|
+| `sn_dev_get_story` | The story's requirements and acceptance criteria, its scrum tasks, journal and the update sets named after it |
+| `sn_dev_context` | Current application scope and update set, with warnings (Default, scope mismatch), in-progress update sets, scope search |
+| `sn_dev_create_scrum_tasks` / `sn_dev_update_scrum_task` | Plan and track the work: typed tasks (analysis, coding, documentation, testing), states, remaining hours, work notes. Retries skip tasks that already exist. |
+| `sn_dev_create_update_set` | `<STORY> - <scope> - <title>` in the target scope; returns an existing in-progress one rather than a duplicate; can join a batch and become current |
+| `sn_dev_switch_context` | Scope and update set switched together in one call (by update set, or by scope + story); writes only the preferences that differ; refuses Default, closed and other-scope update sets |
+| `sn_dev_batch_update_sets` | Make update sets (any scopes) children of a batch parent; refuses cycles and closed sets |
+| `sn_dev_save_artifact` | Create or update any application file (any `sys_metadata` table: scripts, UI policies, properties, tables, fields, notifications, catalog items, portals, themes, widgets, CSS…) in a scope; switches context first, refuses other scopes' records, then verifies the record's scope and which update set captured it. ACLs are excluded (they need `security_admin` elevation). |
+| `sn_dev_delete_artifact` | Delete an application file in its scope and verify the `DELETE` was captured |
+| `sn_dev_attach_file` | Copy an attachment (e.g. from the story) or upload content onto an application file, or into an image field such as a portal or theme logo |
+| `sn_dev_move_updates` | Move customer updates (e.g. from Default) into the story's update set; checks scope and state first |
+| `sn_dev_review_update_set` | Per set in a batch: updates by type and findings (empty, other-scope updates, DELETEs, several authors, collisions with other in-progress sets) |
+| `sn_dev_record_test_steps` | Manual test plan (acceptance criteria, preconditions, test data, steps with expected results, negative cases, rollback) saved to the testing scrum task and a story work note |
+| `sn_dev_complete_update_set` | Completes an update set or a whole batch from its base; refuses batch children, Default and empty sets |
+
+Switching works the way the application and update set pickers do: it sets the caller's `apps.current_app`, `sys_update_set` and `updateSetForScope<scope>` preferences, which every new REST session reads. The integration user (service mode) or the signed-in user (user mode) needs the developer roles for the scopes involved (`admin` or the app's delegated developer roles) and read access to `sys_update_xml`.
+
+Deletes are limited to application files. Long text values are truncated (2,000 characters in records, 4,000 in journal entries). Appendix A of the guide has the full parameter reference.
 
 ## Audit log
 

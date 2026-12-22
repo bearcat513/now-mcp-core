@@ -8,6 +8,7 @@
  */
 import type { WriteToolGroup } from "./config.ts";
 import { parseFieldRules, tablePatterns, type FieldRule, type TablePatterns } from "./patterns.ts";
+import { DEV_SECRET_TABLES } from "./tools/dev-shared.ts";
 
 /** Keep each profile below this so the model chooses tools reliably. Enforced by a test. */
 export const MAX_TOOLS_PER_PROFILE = 20;
@@ -32,7 +33,12 @@ export interface ProfileDefinition {
   deniedFields?: readonly string[];
   /** Server instructions sent to the client. Omitted = the generic instructions. */
   instructions?: string;
+  /** Opt-in tool families that only this profile serves (they are left out of every other profile). */
+  toolkits?: readonly Toolkit[];
 }
+
+/** Tool families served only by profiles that name them. */
+export type Toolkit = "development";
 
 /** Read tools every process-area profile gets. */
 const CORE = [
@@ -138,6 +144,62 @@ ${COMMON_TIPS}`,
 3. Relationships: sn_query on cmdb_rel_ci with parent=<sys_id> or child=<sys_id>; fields parent.name, child.name, type.name.
 4. Tasks affecting a CI: sn_query on task_ci with ci_item=<sys_id>.
 ${COMMON_TIPS}`,
+  },
+
+  dev: {
+    description: "ServiceNow development and configuration from stories: scrum tasks, update sets, scopes, any application file, test steps",
+    toolkits: ["development"],
+    tools: [
+      "sn_get_record",
+      "sn_query",
+      "sn_get_journal",
+      "sn_find_tables",
+      "sn_describe_table",
+      "sn_get_choices",
+      "sn_dev_get_story",
+      "sn_dev_context",
+      "sn_dev_review_update_set",
+      "sn_dev_create_scrum_tasks",
+      "sn_dev_update_scrum_task",
+      "sn_dev_create_update_set",
+      "sn_dev_switch_context",
+      "sn_dev_batch_update_sets",
+      "sn_dev_save_artifact",
+      "sn_dev_delete_artifact",
+      "sn_dev_attach_file",
+      "sn_dev_move_updates",
+      "sn_dev_record_test_steps",
+      "sn_dev_complete_update_set",
+    ],
+    // Development needs to read any configuration (themes, portals, widgets, catalog, ...), so no profile allowlist:
+    // SN_ALLOWED_TABLES still applies. Tables holding secrets are denied.
+    deniedTables: [...DEV_SECRET_TABLES],
+    writableTables: [],
+    writeTools: ["development"],
+    instructions: `ServiceNow development and configuration on a sub-production instance, driven by stories (rm_story) synced from production.
+Workflow for "build STRY…":
+1. Understand: sn_dev_get_story (requirements, acceptance criteria, existing scrum tasks and update sets). The story's
+   requirements are read-only. Files attached to the story: sn_query on sys_attachment with table_sys_id=<story sys_id>.
+   Inspect existing configuration with sn_find_tables, sn_describe_table, sn_query before designing, including changes
+   already captured in Default (sn_query on sys_update_xml).
+2. Plan: propose the design (which application scope, which application files) and scrum tasks; get the user's OK, then
+   sn_dev_create_scrum_tasks (analysis, one coding task per component, documentation, testing).
+3. Update sets: sn_dev_context to see the current scope and update set. One update set per story per application scope via
+   sn_dev_create_update_set (it becomes current). Story spanning several scopes: create a batch_parent first (global), then
+   each scope's set with parent_sys_id, or group existing sets with sn_dev_batch_update_sets. Never build in Default; move
+   the story's changes found in Default or another set into the story's set with sn_dev_move_updates.
+4. Build: sn_dev_save_artifact for any application file (any table extending sys_metadata: scripts, UI policies, properties,
+   tables and fields, notifications, catalog items, portals, themes, widgets, CSS, ...), in the scope it belongs to (it switches
+   scope and update set itself and verifies capture; sn_dev_switch_context switches explicitly). Images and files (logos,
+   icons): sn_dev_attach_file. Removing a file: sn_dev_delete_artifact (prefer active=false). Prefer configuration over code,
+   scoped APIs, no hard-coded sys_ids, no changes to other applications' files unless the story requires it. ACLs can't be
+   written over REST: give the user the ACL definition. Mark each scrum task work_in_progress when starting and complete (with
+   a work note naming the files) when done.
+5. Verify: sn_dev_review_update_set for the story; fix findings (wrong scope, collisions, empty sets).
+6. Test: sn_dev_record_test_steps with precise manual steps covering every acceptance criterion, negative cases and roles.
+7. Hand over: summarize what was built, the update sets and the test plan. Complete update sets (sn_dev_complete_update_set
+   on the batch base) only when the user asks.
+Before any write, tell the user what will change. Check field names with sn_describe_table: ServiceNow ignores unknown fields.`,
   },
 } satisfies Record<string, ProfileDefinition>;
 

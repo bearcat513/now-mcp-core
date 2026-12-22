@@ -18,6 +18,17 @@ import { registerAddComment, registerAddWorkNote, registerGetJournal } from "./j
 import { APPROVAL_TABLE, registerApprove, registerMyApprovals, registerReject } from "./approvals.ts";
 import { KB_TABLE, registerSearchKnowledge } from "./knowledge.ts";
 import { ACCOUNT_TABLE, CASE_TABLE, registerCustomerQbr } from "./customer-qbr.ts";
+import { STORY_TABLE, UPDATE_SET_TABLE } from "./dev-shared.ts";
+import { registerDevCreateScrumTasks, registerDevGetStory, registerDevRecordTestSteps, registerDevUpdateScrumTask } from "./dev-story.ts";
+import {
+  registerDevBatchUpdateSets,
+  registerDevCompleteUpdateSet,
+  registerDevContext,
+  registerDevCreateUpdateSet,
+  registerDevReviewUpdateSet,
+  registerDevSwitchContext,
+} from "./dev-update-sets.ts";
+import { registerDevAttachFile, registerDevDeleteArtifact, registerDevMoveUpdates, registerDevSaveArtifact } from "./dev-artifacts.ts";
 
 export const SERVER_INSTRUCTIONS = `Tools for reading (and, if enabled, writing) ServiceNow data as the signed-in user.
 Workflow:
@@ -92,6 +103,26 @@ function registerTools(sn: SnClient, envConfig: ServerConfig, opts: CreateServer
   if (writes.has("generic") && config.writableTables) tools.push(registerCreateRecord, registerUpdateRecord);
   if (writes.has("comments")) tools.push(registerAddComment, registerAddWorkNote);
   if (writes.has("approvals") && policy.canRead(APPROVAL_TABLE)) tools.push(registerApprove, registerReject);
+
+  // The development toolkit is served only by profiles that opt in (the dev profile), never at /mcp.
+  if (profile.toolkits?.includes("development") && policy.canRead(STORY_TABLE) && policy.canRead(UPDATE_SET_TABLE)) {
+    tools.push(registerDevGetStory, registerDevContext, registerDevReviewUpdateSet);
+    if (writes.has("development")) {
+      tools.push(
+        registerDevCreateScrumTasks,
+        registerDevUpdateScrumTask,
+        registerDevCreateUpdateSet,
+        registerDevSwitchContext,
+        registerDevBatchUpdateSets,
+        registerDevSaveArtifact,
+        registerDevDeleteArtifact,
+        registerDevAttachFile,
+        registerDevMoveUpdates,
+        registerDevRecordTestSteps,
+        registerDevCompleteUpdateSet,
+      );
+    }
+  }
 
   for (const r of tools) r(ctx);
 }

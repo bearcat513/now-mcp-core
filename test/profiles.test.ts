@@ -14,12 +14,12 @@ const base = { SN_INSTANCE: "dev1", SN_USER: "u", SN_PASSWORD: "p" };
 const everything = loadConfig({
   ...base,
   SN_READ_ONLY: "false",
-  SN_WRITE_TOOLS: "generic,comments,approvals",
+  SN_WRITE_TOOLS: "generic,comments,approvals,development",
   SN_WRITABLE_TABLES: "*",
 });
 
 describe("profile definitions", () => {
-  const allTools = new Set(toolNames(everything));
+  const allTools = new Set(PROFILE_NAMES.flatMap((p) => toolNames(everything, p)));
 
   test.each(PROFILE_NAMES)(`%s has at most ${MAX_TOOLS_PER_PROFILE} tools with everything enabled`, (name) => {
     expect(toolNames(everything, name).length).toBeLessThanOrEqual(MAX_TOOLS_PER_PROFILE);
@@ -34,8 +34,15 @@ describe("profile definitions", () => {
     if (tools) expect(toolNames(everything, name).sort()).toEqual([...tools].sort());
   });
 
-  test("the default profile is today's full tool set", () => {
-    expect(toolNames(everything, "default").sort()).toEqual([...allTools].sort());
+  test("the default profile has every tool except opt-in toolkits", () => {
+    expect(toolNames(everything, "default").sort()).toEqual([...allTools].filter((t) => !t.startsWith("sn_dev_")).sort());
+  });
+
+  test("only the dev profile serves the development toolkit", () => {
+    for (const name of PROFILE_NAMES) {
+      const dev = toolNames(everything, name).filter((t) => t.startsWith("sn_dev_"));
+      expect(dev.length > 0).toBe(name === "dev");
+    }
   });
 });
 

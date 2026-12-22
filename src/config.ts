@@ -3,7 +3,7 @@ import { applyProfile, isProfileName, PROFILE_NAMES, PROFILES, type ProfileName 
 
 export type AuthMode = "service" | "user";
 
-export const WRITE_TOOL_GROUPS = ["generic", "comments", "approvals"] as const;
+export const WRITE_TOOL_GROUPS = ["generic", "comments", "approvals", "development"] as const;
 export type WriteToolGroup = (typeof WRITE_TOOL_GROUPS)[number];
 
 export interface Config {

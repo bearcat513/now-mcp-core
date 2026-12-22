@@ -45,7 +45,7 @@ test("GET /health", async () => {
     instance: "https://dev1.service-now.com",
     authMode: "user",
     readOnly: true,
-    profiles: { default: 11, itsm: 8, esc: 9, csm: 9, cmdb: 9 },
+    profiles: { default: 11, itsm: 8, esc: 9, csm: 9, cmdb: 9, dev: 9 },
   });
 });
 

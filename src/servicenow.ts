@@ -5,9 +5,19 @@ export const VERSION: string = pkg.version;
 export type Params = Record<string, string | number | boolean | undefined>;
 
 export interface RequestOptions {
-  method?: "GET" | "POST" | "PATCH";
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
   params?: Params;
+  /** Sent as JSON. */
   body?: unknown;
+  /** Sent as-is with this content type instead of a JSON body (e.g. an attachment upload). */
+  binary?: { data: Uint8Array; contentType: string };
+  /** "bytes" returns the raw response body as { data, contentType } instead of the JSON `result`. */
+  responseType?: "json" | "bytes";
+}
+
+export interface BinaryResult {
+  data: Uint8Array;
+  contentType: string;
 }
 
 /** Calls a ServiceNow REST path and returns the response's `result` field. */
@@ -64,7 +74,7 @@ function retryDelay(header: string | null, attempt: number): number {
 export function makeClient(baseUrl: string, authHeader: string, fetchImpl: FetchFn = fetch, opts: ClientOptions = {}): SnClient {
   const { retries = 1, maxRetryDelayMs = 5_000, timeoutMs = DEFAULT_TIMEOUT_MS, sleep = Bun.sleep } = opts;
 
-  return async (path, { method = "GET", params = {}, body } = {}) => {
+  return async (path, { method = "GET", params = {}, body, binary, responseType = "json" } = {}) => {
     const url = new URL(path, baseUrl);
     url.searchParams.set("sysparm_exclude_reference_link", "true");
     for (const [k, v] of Object.entries(params)) {
@@ -78,11 +88,12 @@ export function makeClient(baseUrl: string, authHeader: string, fetchImpl: Fetch
           method,
           headers: {
             Authorization: authHeader,
-            Accept: "application/json",
+            Accept: responseType === "bytes" ? "*/*" : "application/json",
             "User-Agent": `servicenow-mcp/${VERSION}`,
-            ...(body !== undefined && { "Content-Type": "application/json" }),
+            ...(body !== undefined && !binary && { "Content-Type": "application/json" }),
+            ...(binary && { "Content-Type": binary.contentType }),
           },
-          body: body !== undefined ? JSON.stringify(body) : undefined,
+          body: binary ? binary.data : body !== undefined ? JSON.stringify(body) : undefined,
           signal: AbortSignal.timeout(timeoutMs),
           redirect: "manual", // a redirect usually means a login page; never follow it with the token
         });
@@ -109,7 +120,11 @@ export function makeClient(baseUrl: string, authHeader: string, fetchImpl: Fetch
       break;
     }
 
+    if (res.ok && responseType === "bytes") {
+      return { data: new Uint8Array(await res.arrayBuffer()), contentType: res.headers.get("content-type") ?? "application/octet-stream" } satisfies BinaryResult;
+    }
     const text = await res.text();
+    if (res.ok && !text && (res.status === 204 || method === "DELETE")) return undefined;
     let json: any;
     try {
       json = text ? JSON.parse(text) : undefined;

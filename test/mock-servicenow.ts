@@ -28,7 +28,10 @@ export function mockServiceNow(routes: Record<string, Handler | unknown>) {
       params: Object.fromEntries(url.searchParams),
       auth: headers.get("authorization"),
       headers,
-      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      body:
+        init?.body instanceof Uint8Array ? init.body
+        : init?.body ? JSON.parse(String(init.body))
+        : undefined,
     };
     calls.push(call);
 
@@ -39,6 +42,10 @@ export function mockServiceNow(routes: Record<string, Handler | unknown>) {
         : route !== undefined
           ? { body: { result: route } }
           : undefined;
+    if (out?.body instanceof Uint8Array) {
+      return new Response(out.body, { status: out.status ?? 200, headers: out.headers });
+    }
+    if (out && out.status === 204) return new Response(null, { status: 204 });
     if (!out) {
       return Response.json({ error: { message: "No Record found", detail: call.path }, status: "failure" }, { status: 404 });
     }
