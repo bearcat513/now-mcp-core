@@ -5,7 +5,7 @@ import { loadConfig } from "../src/config.ts";
 import { PROFILES } from "../src/profiles.ts";
 import { makeClient } from "../src/servicenow.ts";
 import { createServer } from "../src/tools/index.ts";
-import { formatTestPlan } from "../src/tools/dev-story.ts";
+import { formatRunLog, formatTestPlan } from "../src/tools/dev-story.ts";
 import { dbObjects, dictionary, metadataRoutes, mockServiceNow, type Handler, type RecordedCall } from "./mock-servicenow.ts";
 
 // ---------------------------------------------------------------------------
@@ -642,5 +642,57 @@ describe("sn_dev_record_test_steps", () => {
     const text = formatTestPlan({ number: "STRY1", short_description: "x" }, { title: "T", steps: [{ action: "a1", expected: "e1" }] }, ["US1 (Global, in progress)"]);
     expect(text).toContain("1. a1\n   Expected: e1");
     expect(text).toContain("Update sets under test:\n1. US1 (Global, in progress)");
+  });
+});
+
+describe("sn_dev_attach_run_log", () => {
+  const log = {
+    story: "STRY0010001",
+    summary: "Built the onboarding auto-assignment business rule in x_acme_hr.",
+    agent: "Claude Code",
+    actions: [
+      { tool: "sn_dev_get_story", description: "Read STRY0010001 requirements" },
+      { tool: "sn_dev_save_artifact", description: "Created business rule Assign onboarding tasks", result: "created, captured in STRY0010001 - x_acme_hr - Assignment" },
+    ],
+    artifacts: [{ table: "sys_script", name: "Assign onboarding tasks", change: "created" }],
+    open_items: ["Create the read ACL by hand"],
+  };
+
+  test("attaches a .txt log with the agent's actions and the story's captured changes, plus a work note", async () => {
+    db.rm_scrum_task!.push({ sys_id: "9".repeat(32), number: "STSK0010001", story: STORY, short_description: "Build rule", type: "2", state: "3" });
+    db.sys_update_xml!.push({ sys_id: "c".repeat(32), name: "sys_script_abc", type: "Business Rule", target_name: "Assign onboarding tasks", action: "INSERT_OR_UPDATE", application: SCOPE_HR, update_set: US_HR, sys_updated_by: "dev.user", sys_updated_on: "2026-12-22 10:00:00" });
+    const { call } = await connect();
+    const res = await call("sn_dev_attach_run_log", log);
+    expect(res.isError).toBe(false);
+    const file = attachments[0]!;
+    expect(file).toMatchObject({ table_name: "rm_story", table_sys_id: STORY, content_type: "text/plain" });
+    expect(file.file_name).toMatch(/^STRY0010001-agent-run-\d{8}-\d{6}\.txt$/);
+    const text = new TextDecoder().decode(file.data);
+    expect(text).toContain("AGENT RUN LOG: STRY0010001");
+    expect(text).toContain("2. [sn_dev_save_artifact] Created business rule Assign onboarding tasks\n   Result: created");
+    expect(text).toContain('- created: sys_script "Assign onboarding tasks"');
+    expect(text).toContain("STSK0010001 [3] Build rule");
+    expect(text).toContain('INSERT_OR_UPDATE Business Rule "Assign onboarding tasks" by dev.user');
+    expect(text).toContain("Run as: Dev User (dev.user)");
+    expect(res.json.attachment.size_bytes).toBe(file.data!.length);
+    expect(db.rm_story![0]!.work_notes).toContain(`Agent run log attached: ${file.file_name}`);
+  });
+
+  test("honours file_name and add_work_note=false, and refuses non-.txt names", async () => {
+    const { call } = await connect();
+    const bad = await call("sn_dev_attach_run_log", { ...log, file_name: "run.log" });
+    expect(bad.isError).toBe(true);
+    const res = await call("sn_dev_attach_run_log", { ...log, file_name: "run.txt", add_work_note: false });
+    expect(res.isError).toBe(false);
+    expect(attachments).toHaveLength(1);
+    expect(attachments[0]!.file_name).toBe("run.txt");
+    expect(db.rm_story![0]!.work_notes).toBeUndefined();
+  });
+
+  test("formatRunLog leaves out empty sections", () => {
+    const text = formatRunLog({ number: "STRY1", short_description: "x" }, { summary: "s", actions: [{ description: "did a" }] }, { generated_at: "t", scrum_tasks: [], update_sets: [] });
+    expect(text).toContain("1. did a");
+    expect(text).not.toContain("Scrum tasks");
+    expect(text).not.toContain("Decisions");
   });
 });

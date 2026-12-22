@@ -12,6 +12,7 @@ import {
   STORY_TABLE,
   str,
   UPDATE_SET_TABLE,
+  UPDATE_XML_TABLE,
 } from "./dev-shared.ts";
 
 type Row = Record<string, unknown>;
@@ -361,6 +362,181 @@ export const registerDevRecordTestSteps: RegisterTool = (ctx) => {
       }
 
       return { story: s.number, saved, test_plan: text };
+    },
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Agent run log
+
+const runAction = z.object({
+  tool: z.string().max(80).optional().describe("The tool called, e.g. sn_dev_save_artifact"),
+  description: z.string().min(3).max(2000).describe("What was done and why: the record, scope, update set, values that mattered"),
+  result: z.string().max(2000).optional().describe("The outcome: created/updated/skipped, sys_id, warnings, errors"),
+});
+
+export interface RunLog {
+  summary: string;
+  actions: { tool?: string; description: string; result?: string }[];
+  artifacts?: { table: string; name: string; sys_id?: string; change: string }[];
+  decisions?: string[];
+  open_items?: string[];
+  agent?: string;
+  started_at?: string;
+}
+
+export interface RunLogFacts {
+  generated_at: string;
+  user?: string;
+  scrum_tasks: { number: string; short_description: string; state: string }[];
+  update_sets: { name: string; application: string; state: string; changes: { type: string; target_name: string; action: string; by: string; at: string }[] }[];
+  /** Captured changes found beyond the query limit. */
+  changes_truncated?: boolean;
+}
+
+/** Formats a run log as plain text: the agent's account first, then what the instance holds for the story. */
+export function formatRunLog(story: { number: string; short_description: string }, log: RunLog, facts: RunLogFacts): string {
+  const section = (heading: string, body: string | undefined) => (body ? `${heading}\n${"-".repeat(heading.length)}\n${body}\n` : "");
+  const actions = log.actions
+    .map((a, i) => [`${i + 1}. ${a.tool ? `[${a.tool}] ` : ""}${a.description}`, a.result ? `   Result: ${a.result}` : ""].filter(Boolean).join("\n"))
+    .join("\n");
+  const artifacts = log.artifacts?.map((a) => `- ${a.change}: ${a.table} "${a.name}"${a.sys_id ? ` (${a.sys_id})` : ""}`).join("\n");
+  const tasks = facts.scrum_tasks.map((t) => `- ${t.number} [${t.state}] ${t.short_description}`).join("\n");
+  const sets = facts.update_sets
+    .map((u) => {
+      const head = `- ${u.name} (${u.application}, ${u.state}): ${u.changes.length} captured change${u.changes.length === 1 ? "" : "s"}`;
+      const lines = u.changes.map((c) => `    ${c.action} ${c.type} "${c.target_name}" by ${c.by} at ${c.at}`);
+      return [head, ...lines].join("\n");
+    })
+    .join("\n");
+  return [
+    `AGENT RUN LOG: ${story.number} - ${story.short_description}`,
+    `Generated: ${facts.generated_at}`,
+    log.started_at ? `Run started: ${log.started_at}` : "",
+    facts.user ? `Run as: ${facts.user}` : "",
+    log.agent ? `Agent: ${log.agent}` : "",
+    "",
+    section("Summary", log.summary),
+    section("Actions performed", actions),
+    section("Application files changed", artifacts),
+    section("Decisions and assumptions", log.decisions?.length ? numbered(log.decisions) : undefined),
+    section("Open items / follow-up", log.open_items?.length ? numbered(log.open_items) : undefined),
+    section("Scrum tasks (from the instance)", tasks || undefined),
+    section(
+      "Update sets and captured changes (from the instance)",
+      sets ? sets + (facts.changes_truncated ? "\n(more changes exist than are listed)" : "") : undefined,
+    ),
+  ]
+    .filter((l) => l !== "")
+    .join("\n");
+}
+
+const MAX_RUN_LOG_CHANGES = 500;
+
+export const registerDevAttachRunLog: RegisterTool = (ctx) => {
+  const { tool, sn, policy } = ctx;
+  tool(
+    "sn_dev_attach_run_log",
+    {
+      title: "Attach the agent's run log to the story",
+      description:
+        "At the end of a run, attach a plain-text (.txt) log of what the agent did to the story (rm_story), for reviewers and " +
+        "auditors. Give a summary and every action taken in order (tool, what and why, result), the application files changed, " +
+        "decisions and assumptions, and open items. Be complete and factual: include failures, retries and anything skipped. The " +
+        "tool adds what the instance holds for the story: its scrum tasks and its update sets with every captured change. It also " +
+        "adds a story work note naming the file unless add_work_note is false. Returns the log text.",
+      inputSchema: {
+        ...storyRef,
+        summary: z.string().min(10).max(4000).describe("What the run set out to do and what it achieved"),
+        actions: z.array(runAction).min(1).max(300).describe("Every action, in the order performed"),
+        artifacts: z
+          .array(
+            z.object({
+              table: z.string().max(80),
+              name: z.string().max(200),
+              sys_id: sysId.optional(),
+              change: z.enum(["created", "updated", "deleted", "deactivated", "attached", "moved"]),
+            }),
+          )
+          .max(200)
+          .optional(),
+        decisions: z.array(z.string().max(1000)).max(50).optional(),
+        open_items: z.array(z.string().max(1000)).max(50).optional().describe("Unfinished work, manual steps (e.g. ACLs), risks"),
+        agent: z.string().max(120).optional().describe("The agent or model that ran, e.g. Claude Code (claude-opus-5-5)"),
+        started_at: z.string().max(40).optional().describe("When the run started (ISO 8601)"),
+        file_name: z
+          .string()
+          .max(100)
+          .regex(/^[^/\\\n\r]+\.txt$/, "a .txt file name without folders")
+          .optional()
+          .describe("Default: <STORY>-agent-run-<timestamp>.txt"),
+        add_work_note: z.boolean().default(true),
+      },
+      annotations: WRITE,
+    },
+    async (args, call) => {
+      const s = await resolveStory(ctx, { story: args.story, story_sys_id: args.story_sys_id });
+      const now = new Date();
+      const facts: RunLogFacts = { generated_at: now.toISOString(), scrum_tasks: [], update_sets: [] };
+
+      try {
+        const me = await currentUser(ctx);
+        facts.user = me.name ? `${me.name} (${me.user_name})` : me.user_name;
+      } catch {
+        // The log is still worth attaching without the user's name.
+      }
+      if (policy.canRead(SCRUM_TASK_TABLE)) {
+        facts.scrum_tasks = (await storyTasks(ctx, s.sys_id)).map((t) => ({ number: t.number, short_description: t.short_description, state: t.state }));
+      }
+      if (policy.canRead(UPDATE_SET_TABLE)) {
+        const sets = await queryUpdateSets(ctx, `nameLIKE${s.number}^ORDERBYsys_created_on`, 50);
+        const byId = new Map(sets.map((u) => [u.sys_id, { name: u.name, application: u.application_name || u.application, state: u.state, changes: [] as RunLogFacts["update_sets"][number]["changes"] }]));
+        if (sets.length && policy.canRead(UPDATE_XML_TABLE)) {
+          const rows: Row[] = await sn(`/api/now/table/${UPDATE_XML_TABLE}`, {
+            params: {
+              sysparm_query: `update_setIN${sets.map((u) => u.sys_id).join(",")}^ORDERBYsys_updated_on`,
+              sysparm_fields: "update_set,type,target_name,name,action,sys_updated_by,sys_updated_on",
+              sysparm_limit: MAX_RUN_LOG_CHANGES + 1,
+            },
+          });
+          facts.changes_truncated = rows.length > MAX_RUN_LOG_CHANGES;
+          for (const r of rows.slice(0, MAX_RUN_LOG_CHANGES)) {
+            byId.get(str(r.update_set))?.changes.push({
+              type: str(r.type),
+              target_name: str(r.target_name) || str(r.name),
+              action: str(r.action),
+              by: str(r.sys_updated_by),
+              at: str(r.sys_updated_on),
+            });
+          }
+        }
+        facts.update_sets = [...byId.values()];
+      }
+
+      const text = formatRunLog(s, args, facts);
+      const data = new TextEncoder().encode(text);
+      const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-");
+      const fileName = args.file_name ?? `${s.number}-agent-run-${stamp}.txt`;
+
+      call.audit({ sys_id: s.sys_id, fields: args.add_work_note ? ["attachment", "work_notes"] : ["attachment"] });
+      const uploaded = await sn<Row>("/api/now/attachment/file", {
+        method: "POST",
+        params: { table_name: STORY_TABLE, table_sys_id: s.sys_id, file_name: fileName },
+        binary: { data, contentType: "text/plain" },
+      });
+      if (args.add_work_note) {
+        await sn(`/api/now/table/${STORY_TABLE}/${s.sys_id}`, {
+          method: "PATCH",
+          body: { work_notes: `Agent run log attached: ${fileName}\n\n${args.summary}` },
+          params: { sysparm_fields: "sys_id" },
+        });
+      }
+      return {
+        story: s.number,
+        attachment: { sys_id: str(uploaded?.sys_id), file_name: fileName, content_type: "text/plain", size_bytes: data.length },
+        work_note_added: args.add_work_note,
+        run_log: truncateValues({ text }, 8000).text,
+      };
     },
   );
 };

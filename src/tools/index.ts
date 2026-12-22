@@ -19,7 +19,13 @@ import { APPROVAL_TABLE, registerApprove, registerMyApprovals, registerReject } 
 import { KB_TABLE, registerSearchKnowledge } from "./knowledge.ts";
 import { ACCOUNT_TABLE, CASE_TABLE, registerCustomerQbr } from "./customer-qbr.ts";
 import { STORY_TABLE, UPDATE_SET_TABLE } from "./dev-shared.ts";
-import { registerDevCreateScrumTasks, registerDevGetStory, registerDevRecordTestSteps, registerDevUpdateScrumTask } from "./dev-story.ts";
+import {
+  registerDevAttachRunLog,
+  registerDevCreateScrumTasks,
+  registerDevGetStory,
+  registerDevRecordTestSteps,
+  registerDevUpdateScrumTask,
+} from "./dev-story.ts";
 import {
   registerDevBatchUpdateSets,
   registerDevCompleteUpdateSet,
@@ -119,6 +125,7 @@ function registerTools(sn: SnClient, envConfig: ServerConfig, opts: CreateServer
         registerDevAttachFile,
         registerDevMoveUpdates,
         registerDevRecordTestSteps,
+        registerDevAttachRunLog,
         registerDevCompleteUpdateSet,
       );
     }

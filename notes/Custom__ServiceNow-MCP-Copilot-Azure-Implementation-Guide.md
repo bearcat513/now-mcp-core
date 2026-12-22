@@ -79,7 +79,7 @@
 4. Copilot Studio exchanges the code at `/oauth_token.do`, stores the tokens and refreshes them.
 5. Each MCP request carries `Authorization: Bearer <token>`. The server forwards it, so ACLs, roles and the ServiceNow audit trail show the real person.
 
-**Process-area profiles.** One process serves several MCP endpoints. Each has its own small tool set (at most 20, enforced by a test), its own table allowlist and its own server instructions:
+**Process-area profiles.** One process serves several MCP endpoints. Each has its own small tool set (at most 21, enforced by a test), its own table allowlist and its own server instructions:
 
 | Endpoint | Profile | For | Tools (read-only → all write groups on) |
 |---|---|---|---|
@@ -689,7 +689,7 @@ For each agent:
 | Field surface | Field deny list | `SN_DENIED_FIELDS`: never returned, queried, grouped, sorted or written; inherited by child tables |
 | Dot-walking | Every hop checked | With any restriction set, `caller_id.email` etc. must land on allowed tables and fields (resolved through `sys_dictionary`; fails closed). `RLQUERY` is refused. |
 | Query scripts | `javascript:` allowlist | Only current-user and date helpers (Appendix B) |
-| Tool surface | Profiles, read-only first | Each profile registers ≤ 20 tools; `SN_READ_ONLY=true` registers no write tools; disable more in Copilot Studio |
+| Tool surface | Profiles, read-only first | Each profile registers ≤ 21 tools; `SN_READ_ONLY=true` registers no write tools; disable more in Copilot Studio |
 | Writes | Narrow by default | Write groups (`SN_WRITE_TOOLS`); generic writes only to `SN_WRITABLE_TABLES`; every field checked against the dictionary (unknown, read-only, system and denied fields refused); comments only on `task` tables; approvals only on the user's own pending approvals |
 | Writes | Human confirmation | `readOnlyHint`/`destructiveHint` annotations plus tool descriptions and instructions that require confirmation; no delete tool exists |
 | Input validation | Regex-checked identifiers | Table and field names, sys_ids and record numbers validated before use; `limit` capped (100 for queries); encoded queries ≤ 4,000 chars; 1 MiB request body |
@@ -1143,7 +1143,7 @@ Fixed in code (not configurable yet): ServiceNow timeout 30 s, one retry of GETs
 ### 17.1 Add a tool
 1. Create `src/tools/<name>.ts` exporting a `RegisterTool` (pattern in 3.2). Call `policy.assertRead` / `assertFields` / `assertQuery` (or `assertWrite`) before any ServiceNow call, and `call.audit({ sys_id, fields })` in write tools.
 2. Register it in `registerTools()` in `src/tools/index.ts`, behind a condition if it needs a specific table or write group.
-3. Add it to the `tools` list of each profile in `src/profiles.ts` that should have it. The profile test fails if a profile goes over 20 tools or names a tool that doesn't exist.
+3. Add it to the `tools` list of each profile in `src/profiles.ts` that should have it. The profile test fails if a profile goes over 21 tools or names a tool that doesn't exist.
 4. Add tests in `test/tools.test.ts` against the mock ServiceNow.
 
 Good candidates (see [`RECOMMENDATIONS.md`](RECOMMENDATIONS.md)):

@@ -22,7 +22,7 @@ curl localhost:3000/health
 bun run inspector           # Streamable HTTP → http://localhost:3000/mcp
 ```
 
-To use it from Claude Code: `claude mcp add --transport http servicenow http://localhost:3000/mcp` (or `…/mcp/itsm` for one [profile](#profiles)). If `MCP_TOKEN` is set, add `--header "Authorization: Bearer $MCP_TOKEN"`.
+To use it from Claude Code: `claude mcp add --transport http servicenow http://localhost:3000/mcp` (or `…/mcp/itsm` for one [profile](#profiles)). If `MCP_TOKEN` is set, add `--header "Authorization: Bearer $MCP_TOKEN"`. For Claude Desktop, see [notes/add-mcp-to-claude-desktop.md](notes/add-mcp-to-claude-desktop.md).
 
 ## Layout
 
@@ -75,7 +75,7 @@ Startup prints a warning for risky or contradictory settings (no allowlist, gene
 
 ## Profiles
 
-Each process area gets its own endpoint, with a small tool set (at most 20, enforced by `test/profiles.test.ts`), its own table allowlist and its own server instructions. In Copilot Studio, create one agent per process area and point it at that area's URL. All of them use the same OAuth connection.
+Each process area gets its own endpoint, with a small tool set (at most 21, enforced by `test/profiles.test.ts`), its own table allowlist and its own server instructions. In Copilot Studio, create one agent per process area and point it at that area's URL. All of them use the same OAuth connection.
 
 | Endpoint | Profile | Tools (with every write group on) | Tables |
 |---|---|---|---|
@@ -84,7 +84,7 @@ Each process area gets its own endpoint, with a small tool set (at most 20, enfo
 | `/mcp/esc` | Employee self-service | core + my approvals, approve, reject, comment (≤ 12) | requests/RITMs/catalog tasks, incident, approvals, people |
 | `/mcp/csm` | Customer service | core + QBR, comment, work note, create/update (≤ 13) | `sn_customerservice_*`, accounts, contacts, SLAs, contracts, people |
 | `/mcp/cmdb` | CMDB (read-only) | core + find tables (9) | `cmdb_ci*`, `cmdb_rel_ci`, `task_ci`, people |
-| `/mcp/dev` | Story-driven development and configuration (sub-prod) | get record, query, journal, schema tools + the 14 `sn_dev_*` tools (20) | everything `SN_ALLOWED_TABLES` allows, minus credential tables |
+| `/mcp/dev` | Story-driven development and configuration (sub-prod) | get record, query, journal, schema tools + the 15 `sn_dev_*` tools (21) | everything `SN_ALLOWED_TABLES` allows, minus credential tables |
 
 Core (every profile): `sn_whoami`, `sn_get_record`, `sn_query`, `sn_aggregate`, `sn_get_journal`, `sn_search_knowledge`, `sn_describe_table`, `sn_get_choices`. "People" is `sys_user`, `sys_user_group`, `cmn_location`, `cmn_department` and `core_company`. All profiles also read `kb_knowledge`.
 
@@ -96,7 +96,7 @@ A profile can only **narrow** the env config, never widen it:
 
 So, for example, `/mcp/csm` only gets `sn_create_record`/`sn_update_record` when `SN_WRITABLE_TABLES` includes `sn_customerservice_case`. When `MCP_PROFILES` names a profile whose writable tables don't overlap `SN_WRITABLE_TABLES`, startup warns about it.
 
-All profiles share one process, metadata cache and per-caller rate limit. To isolate an area (its own scaling, network rules or env), run the same image as another Container App with `MCP_PROFILES=<name>`. `/health` and the startup log show each served profile's tools. To add a profile, add an entry to `PROFILES` in `src/profiles.ts`; the tests check that it stays at 20 tools or fewer and only names tools that exist.
+All profiles share one process, metadata cache and per-caller rate limit. To isolate an area (its own scaling, network rules or env), run the same image as another Container App with `MCP_PROFILES=<name>`. `/health` and the startup log show each served profile's tools. To add a profile, add an entry to `PROFILES` in `src/profiles.ts`; the tests check that it stays at 21 tools or fewer and only names tools that exist.
 
 ## Tools
 
@@ -133,6 +133,7 @@ Served only at `/mcp/dev` (never at `/mcp`). The full how-to (setup, roles, work
 | `sn_dev_move_updates` | Move customer updates (e.g. from Default) into the story's update set; checks scope and state first |
 | `sn_dev_review_update_set` | Per set in a batch: updates by type and findings (empty, other-scope updates, DELETEs, several authors, collisions with other in-progress sets) |
 | `sn_dev_record_test_steps` | Manual test plan (acceptance criteria, preconditions, test data, steps with expected results, negative cases, rollback) saved to the testing scrum task and a story work note |
+| `sn_dev_attach_run_log` | Attach a `.txt` log of the agent's run to the story: summary, every action in order with its result, files changed, decisions, open items, plus the story's scrum tasks and every change captured in its update sets; adds a work note naming the file |
 | `sn_dev_complete_update_set` | Completes an update set or a whole batch from its base; refuses batch children, Default and empty sets |
 
 Switching works the way the application and update set pickers do: it sets the caller's `apps.current_app`, `sys_update_set` and `updateSetForScope<scope>` preferences, which every new REST session reads. The integration user (service mode) or the signed-in user (user mode) needs the developer roles for the scopes involved (`admin` or the app's delegated developer roles) and read access to `sys_update_xml`.

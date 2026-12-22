@@ -51,7 +51,7 @@ claude mcp add --transport http servicenow-dev http://localhost:3000/mcp/dev
 # with MCP_TOKEN set: add --header "Authorization: Bearer $MCP_TOKEN"
 ```
 
-Check what's served with `curl localhost:3000/health`. With writes on, `dev` should list 20 tools. With `SN_READ_ONLY=true` it lists 9, and only `sn_dev_get_story`, `sn_dev_context` and `sn_dev_review_update_set` remain from the toolset.
+Check what's served with `curl localhost:3000/health`. With writes on, `dev` should list 21 tools. With `SN_READ_ONLY=true` it lists 9, and only `sn_dev_get_story`, `sn_dev_context` and `sn_dev_review_update_set` remain from the toolset.
 
 ---
 
@@ -69,7 +69,7 @@ The profile sends the agent these steps as its server instructions, so a short p
 | 4. Build | Saves each application file in the scope it belongs to, attaches images and files, and deletes files the story removes. Moves the story's changes found in Default into the story's set. Before starting each task it marks it *Work in progress*. When done it marks it *Complete*, with a work note naming the files. | `sn_dev_save_artifact`, `sn_dev_attach_file`, `sn_dev_delete_artifact`, `sn_dev_move_updates`, `sn_dev_switch_context`, `sn_dev_update_scrum_task` |
 | 5. Verify | Reviews the update sets and fixes what the review finds. | `sn_dev_review_update_set` |
 | 6. Test | Writes manual test steps covering every acceptance criterion. | `sn_dev_record_test_steps` |
-| 7. Hand over | Summarizes what was built, the update sets and the test plan. It completes update sets only when you ask. | `sn_dev_complete_update_set` |
+| 7. Hand over | Summarizes what was built, the update sets and the test plan, and attaches a log of the run to the story. It completes update sets only when you ask. | `sn_dev_attach_run_log`, `sn_dev_complete_update_set` |
 
 ### Prompts that work well
 
@@ -139,6 +139,9 @@ Moves captured changes into the story's update set, typically changes someone ma
 
 **`sn_dev_record_test_steps`** — `story`, `title`, `steps[]` (`action`, `expected`), optional `acceptance_criteria[]`, `preconditions[]`, `test_data[]`, `negative_steps[]`, `rollback_notes`, `save_to` (`both` | `scrum_task` | `story_work_note`), optional `testing_task_sys_id`.
 Formats a plain-text test plan (shown below) and saves it as the description of the story's *Testing* scrum task. It uses the existing testing task if there is one and creates one if not. It also adds the plan as a work note on the story. The plan is returned too, so the agent can show it to you.
+
+**`sn_dev_attach_run_log`** — `story`, `summary`, `actions[]` (`description`, optional `tool`, `result`), optional `artifacts[]` (`table`, `name`, `sys_id`, `change`), `decisions[]`, `open_items[]`, `agent`, `started_at`, `file_name` (must end in `.txt`), `add_work_note` (default true).
+Attaches a plain-text log of the run to the story (`<STORY>-agent-run-<timestamp>.txt` by default). The agent writes its own account: a summary, every action in order with its result (failures and retries included), the files it changed, decisions and open items. The tool then appends what the instance holds, so the log can be checked against the agent's account: the story's scrum tasks with their states, and its update sets with every captured change (type, record, action, author, time; up to 500). Unless `add_work_note` is false it also adds a story work note naming the file. The server keeps no history between calls, so the actions list is only as complete as the agent makes it.
 
 **`sn_dev_complete_update_set`** — `update_set_sys_id`, `allow_empty` (default false).
 Marks the set Complete, along with every child in its batch. Refuses a set that is a child in a batch (the error names the top set to complete instead) and *Default* sets. Unless you pass `allow_empty`, it also refuses any set that has captured nothing; a batch parent with no changes of its own is fine. It returns the same findings as the review. Completing can't easily be undone, so the agent is told to show you the review and get your OK first.

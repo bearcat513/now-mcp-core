@@ -11,7 +11,7 @@ import { parseFieldRules, tablePatterns, type FieldRule, type TablePatterns } fr
 import { DEV_SECRET_TABLES } from "./tools/dev-shared.ts";
 
 /** Keep each profile below this so the model chooses tools reliably. Enforced by a test. */
-export const MAX_TOOLS_PER_PROFILE = 20;
+export const MAX_TOOLS_PER_PROFILE = 21;
 
 /** The profile served at /mcp. */
 export const DEFAULT_PROFILE = "default";
@@ -169,6 +169,7 @@ ${COMMON_TIPS}`,
       "sn_dev_attach_file",
       "sn_dev_move_updates",
       "sn_dev_record_test_steps",
+      "sn_dev_attach_run_log",
       "sn_dev_complete_update_set",
     ],
     // Development needs to read any configuration (themes, portals, widgets, catalog, ...), so no profile allowlist:
@@ -197,8 +198,9 @@ Workflow for "build STRY…":
    a work note naming the files) when done.
 5. Verify: sn_dev_review_update_set for the story; fix findings (wrong scope, collisions, empty sets).
 6. Test: sn_dev_record_test_steps with precise manual steps covering every acceptance criterion, negative cases and roles.
-7. Hand over: summarize what was built, the update sets and the test plan. Complete update sets (sn_dev_complete_update_set
-   on the batch base) only when the user asks.
+7. Hand over: summarize what was built, the update sets and the test plan. Attach a log of everything done in the run
+   (actions in order, files changed, decisions, failures, open items) to the story with sn_dev_attach_run_log. Complete
+   update sets (sn_dev_complete_update_set on the batch base) only when the user asks.
 Before any write, tell the user what will change. Check field names with sn_describe_table: ServiceNow ignores unknown fields.`,
   },
 } satisfies Record<string, ProfileDefinition>;
