@@ -9,7 +9,10 @@
     "start": "bun index.ts",
     "test": "bun test",
     "typecheck": "bun check",
-    "inspector": "bunx @modelcontextprotocol/inspector"
+    "inspector": "bunx @modelcontextprotocol/inspector",
+    "docker:build": "docker build -t servicenow-mcp .",
+    "docker:run": "docker run --rm -it --env-file .env -e PORT=8080 -p 3000:8080 servicenow-mcp",
+    "docker": "bun run docker:build && bun run docker:run"
   },
   "devDependencies": {
     "@types/bun": "1.4.5"
