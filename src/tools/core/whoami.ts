@@ -1,4 +1,4 @@
-import { READ, type RegisterTool } from "./shared.ts";
+import { READ, type RegisterTool } from "../shared.ts";
 
 export const registerWhoami: RegisterTool = ({ tool, sn }) => {
   tool(

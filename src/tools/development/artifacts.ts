@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { display, raw, sysId, ToolInputError } from "../helpers.ts";
-import type { BinaryResult } from "../servicenow.ts";
-import { fieldValues, type RegisterTool, type ToolContext } from "./shared.ts";
-import { assertWritableFields } from "./write-shared.ts";
+import { display, raw, sysId, ToolInputError } from "../../helpers.ts";
+import type { BinaryResult } from "../../servicenow.ts";
+import { fieldValues, type RegisterTool, type ToolContext } from "../shared.ts";
+import { assertWritableFields } from "../write-shared.ts";
 import {
   assertArtifactTable,
   assertWorkable,
@@ -16,7 +16,7 @@ import {
   UPDATE_XML_TABLE,
   type Scope,
   type UpdateSet,
-} from "./dev-shared.ts";
+} from "./shared.ts";
 
 type Row = Record<string, unknown>;
 

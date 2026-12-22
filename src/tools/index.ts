@@ -5,27 +5,27 @@ import { makePolicy } from "../policy.ts";
 import { VERSION, type SnClient } from "../servicenow.ts";
 import { applyProfile, DEFAULT_PROFILE, PROFILES, type ProfileName } from "../profiles.ts";
 import { makeToolRegistrar, type AuditSink, type RegisterTool, type ServerConfig, type ToolContext } from "./shared.ts";
-import { registerFindTables } from "./find-tables.ts";
-import { registerDescribeTable } from "./describe-table.ts";
-import { registerGetChoices } from "./get-choices.ts";
-import { registerQuery } from "./query.ts";
-import { registerGetRecord } from "./get-record.ts";
-import { registerAggregate } from "./aggregate.ts";
-import { registerWhoami } from "./whoami.ts";
-import { registerCreateRecord } from "./create-record.ts";
-import { registerUpdateRecord } from "./update-record.ts";
-import { registerAddComment, registerAddWorkNote, registerGetJournal } from "./journal.ts";
-import { APPROVAL_TABLE, registerApprove, registerMyApprovals, registerReject } from "./approvals.ts";
-import { KB_TABLE, registerSearchKnowledge } from "./knowledge.ts";
-import { ACCOUNT_TABLE, CASE_TABLE, registerCustomerQbr } from "./customer-qbr.ts";
-import { STORY_TABLE, UPDATE_SET_TABLE } from "./dev-shared.ts";
+import { registerFindTables } from "./core/find-tables.ts";
+import { registerDescribeTable } from "./core/describe-table.ts";
+import { registerGetChoices } from "./core/get-choices.ts";
+import { registerQuery } from "./core/query.ts";
+import { registerGetRecord } from "./core/get-record.ts";
+import { registerAggregate } from "./core/aggregate.ts";
+import { registerWhoami } from "./core/whoami.ts";
+import { registerCreateRecord } from "./records/create-record.ts";
+import { registerUpdateRecord } from "./records/update-record.ts";
+import { registerAddComment, registerAddWorkNote, registerGetJournal } from "./journal/journal.ts";
+import { APPROVAL_TABLE, registerApprove, registerMyApprovals, registerReject } from "./approvals/approvals.ts";
+import { KB_TABLE, registerSearchKnowledge } from "./knowledge/knowledge.ts";
+import { ACCOUNT_TABLE, CASE_TABLE, registerCustomerQbr } from "./qbr/customer-qbr.ts";
+import { STORY_TABLE, UPDATE_SET_TABLE } from "./development/shared.ts";
 import {
   registerDevAttachRunLog,
   registerDevCreateScrumTasks,
   registerDevGetStory,
   registerDevRecordTestSteps,
   registerDevUpdateScrumTask,
-} from "./dev-story.ts";
+} from "./development/story.ts";
 import {
   registerDevBatchUpdateSets,
   registerDevCompleteUpdateSet,
@@ -33,8 +33,8 @@ import {
   registerDevCreateUpdateSet,
   registerDevReviewUpdateSet,
   registerDevSwitchContext,
-} from "./dev-update-sets.ts";
-import { registerDevAttachFile, registerDevDeleteArtifact, registerDevMoveUpdates, registerDevSaveArtifact } from "./dev-artifacts.ts";
+} from "./development/update-sets.ts";
+import { registerDevAttachFile, registerDevDeleteArtifact, registerDevMoveUpdates, registerDevSaveArtifact } from "./development/artifacts.ts";
 
 export const SERVER_INSTRUCTIONS = `Tools for reading (and, if enabled, writing) ServiceNow data as the signed-in user.
 Workflow:

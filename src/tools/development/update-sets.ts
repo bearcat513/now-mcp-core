@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { searchText, sysId, ToolInputError } from "../helpers.ts";
-import { READ, type RegisterTool, type ToolContext } from "./shared.ts";
+import { searchText, sysId, ToolInputError } from "../../helpers.ts";
+import { READ, type RegisterTool, type ToolContext } from "../shared.ts";
 import {
   assertWorkable,
   currentUser,
@@ -24,7 +24,7 @@ import {
   UPDATE_XML_TABLE,
   type Scope,
   type UpdateSet,
-} from "./dev-shared.ts";
+} from "./shared.ts";
 
 type Row = Record<string, unknown>;
 

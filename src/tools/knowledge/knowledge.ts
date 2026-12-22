@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { ServiceNowError } from "../servicenow.ts";
-import { READ, type RegisterTool } from "./shared.ts";
+import { ServiceNowError } from "../../servicenow.ts";
+import { READ, type RegisterTool } from "../shared.ts";
 
 export const KB_TABLE = "kb_knowledge";
 

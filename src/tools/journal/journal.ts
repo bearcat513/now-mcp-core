@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { recordNumber, sysId, tableName, ToolInputError, truncateValues } from "../helpers.ts";
-import { ServiceNowError } from "../servicenow.ts";
-import { READ, resolveTarget, type RegisterTool, type ToolContext } from "./shared.ts";
+import { recordNumber, sysId, tableName, ToolInputError, truncateValues } from "../../helpers.ts";
+import { ServiceNowError } from "../../servicenow.ts";
+import { READ, resolveTarget, type RegisterTool, type ToolContext } from "../shared.ts";
 
 const ELEMENTS = { comments: "comment", work_notes: "work_note" } as const;
 type Element = keyof typeof ELEMENTS;

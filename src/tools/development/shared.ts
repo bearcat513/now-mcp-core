@@ -9,8 +9,8 @@
  * a switch are created in that scope and captured in that update set.
  */
 import { z } from "zod";
-import { display, raw, recordNumber, sysId, ToolInputError } from "../helpers.ts";
-import type { ToolContext } from "./shared.ts";
+import { display, raw, recordNumber, sysId, ToolInputError } from "../../helpers.ts";
+import type { ToolContext } from "../shared.ts";
 
 export const STORY_TABLE = "rm_story";
 export const SCRUM_TASK_TABLE = "rm_scrum_task";

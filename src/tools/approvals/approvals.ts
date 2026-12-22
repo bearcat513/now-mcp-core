@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { display, raw, recordNumber, sysId, ToolInputError } from "../helpers.ts";
-import { READ, type RegisterTool, type ToolContext } from "./shared.ts";
+import { display, raw, recordNumber, sysId, ToolInputError } from "../../helpers.ts";
+import { READ, type RegisterTool, type ToolContext } from "../shared.ts";
 
 export const APPROVAL_TABLE = "sysapproval_approver";
 

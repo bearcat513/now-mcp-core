@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { DEFAULT_FIELDS, displayValue, fieldList, fieldName, tableName, truncateValues } from "../helpers.ts";
-import { encodedQuery, READ, type RegisterTool, type ToolContext } from "./shared.ts";
+import { DEFAULT_FIELDS, displayValue, fieldList, fieldName, tableName, truncateValues } from "../../helpers.ts";
+import { encodedQuery, READ, type RegisterTool, type ToolContext } from "../shared.ts";
 
 export const DEFAULT_FIELDS_NOTE = "No fields were requested, so a default set was returned. Pass fields for others.";
 

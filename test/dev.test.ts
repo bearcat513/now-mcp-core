@@ -5,7 +5,7 @@ import { loadConfig } from "../src/config.ts";
 import { PROFILES } from "../src/profiles.ts";
 import { makeClient } from "../src/servicenow.ts";
 import { createServer } from "../src/tools/index.ts";
-import { formatRunLog, formatTestPlan } from "../src/tools/dev-story.ts";
+import { formatRunLog, formatTestPlan } from "../src/tools/development/story.ts";
 import { dbObjects, dictionary, metadataRoutes, mockServiceNow, type Handler, type RecordedCall } from "./mock-servicenow.ts";
 
 // ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { searchText, ToolInputError } from "../helpers.ts";
-import { ServiceNowError } from "../servicenow.ts";
+import { searchText, ToolInputError } from "../../helpers.ts";
+import { ServiceNowError } from "../../servicenow.ts";
 import {
   inProgress,
   median,
@@ -12,9 +12,9 @@ import {
   type QbrData,
   type Quarter,
   type Slice,
-} from "../qbr.ts";
-import { buildQbrDeck, fileNameFor, PPTX_MIME, SLIDE_TITLES } from "../qbr-deck.ts";
-import { RawToolResult, READ, type RegisterTool, type ToolContext } from "./shared.ts";
+} from "../../qbr.ts";
+import { buildQbrDeck, fileNameFor, PPTX_MIME, SLIDE_TITLES } from "../../qbr-deck.ts";
+import { RawToolResult, READ, type RegisterTool, type ToolContext } from "../shared.ts";
 
 export const CASE_TABLE = "sn_customerservice_case";
 export const ACCOUNT_TABLE = "customer_account";

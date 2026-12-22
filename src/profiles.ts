@@ -8,7 +8,7 @@
  */
 import type { WriteToolGroup } from "./config.ts";
 import { parseFieldRules, tablePatterns, type FieldRule, type TablePatterns } from "./patterns.ts";
-import { DEV_SECRET_TABLES } from "./tools/dev-shared.ts";
+import { DEV_SECRET_TABLES } from "./tools/development/shared.ts";
 
 /** Keep each profile below this so the model chooses tools reliably. Enforced by a test. */
 export const MAX_TOOLS_PER_PROFILE = 21;

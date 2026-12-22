@@ -73,7 +73,7 @@ Partly done (◐):
 
 ### 1.4 Tools
 
-#### `sn_query` (`src/tools/query.ts`)
+#### `sn_query` (`src/tools/core/query.ts`)
 | # | Pri | Recommendation |
 |---|---|---|
 | Q1 ✅ | P1 | **Default field set when `fields` is omitted.** Omitting `fields` returns every column (often 80+ on `task` tables), which wastes the model's context and invites it to repeat irrelevant data. When none are given, fall back to a short default (`number`, `short_description`, `state`, `priority`, `assigned_to`, `sys_updated_on`, `sys_id`, limited to fields that exist on the table), and say so in the result. |
@@ -81,33 +81,33 @@ Partly done (◐):
 | Q3 ✅ | P2 | **Explicit `order_by`.** Add `order_by: string` and `order_desc: boolean` parameters that append `ORDERBY`/`ORDERBYDESC`. Models often forget the encoded-query syntax for ordering, and unordered "latest incidents" results are wrong. |
 | Q4 ✅ | P2 | **Truncate long text values.** Cap each string value (for example at 2,000 characters, with a `…[truncated]` marker) and add `max_chars` to override. `description` and `close_notes` can be very long. |
 
-#### `sn_get_record` (`src/tools/get-record.ts`)
+#### `sn_get_record` (`src/tools/core/get-record.ts`)
 | # | Pri | Recommendation |
 |---|---|---|
 | R1 ✅ | P1 | **Look up by number.** Accept `number` as an alternative to `sys_id` (exactly one required). Users talk in `INC0010023`, not sys_ids, and today it takes an extra `sn_query` round trip. See N1 for inferring the table from the prefix. |
 | R2 ✅ | P2 | **Same default fields and truncation as `sn_query`** (Q1, Q4). |
 
-#### `sn_aggregate` (`src/tools/aggregate.ts`)
+#### `sn_aggregate` (`src/tools/core/aggregate.ts`)
 | # | Pri | Recommendation |
 |---|---|---|
 | G1 ✅ | P1 | **More than counts.** The Stats API also supports `sysparm_avg_fields`, `sysparm_sum_fields`, `sysparm_min_fields`, `sysparm_max_fields` and `sysparm_having`. Questions like "average time to resolve P1s this month" or "oldest open change" need them. |
 | G2 | P2 | **Cap the number of groups.** Grouping by a high-cardinality field (such as `assigned_to` or `cmdb_ci`) can return thousands of rows. Return the top N (default 25) plus an `other` bucket and a `groupCount`. |
 | G3 ✅ | P3 | **Fix `display_value: "all"`.** Line 35 returns only the label when `"all"` is passed. Return `{ value, display_value }` per group field, matching what `sn_query` does. |
 
-#### `sn_describe_table` (`src/tools/describe-table.ts`)
+#### `sn_describe_table` (`src/tools/core/describe-table.ts`)
 | # | Pri | Recommendation |
 |---|---|---|
 | D1 ✅ | P1 | **Filter and trim the output.** `incident` returns over 150 fields. Add `search` (match on name or label), `include_inherited` (default true) and `types` filters, so the model can ask "which fields on incident mention 'resolution'". |
 | D2 | P2 | **More metadata per field.** Add `max_length`, `default_value`, `choice` (whether it is a choice field, so the model knows to call `sn_get_choices`), and `dependent_on_field`. |
 | D3 ✅ | P2 | **Say when results were truncated.** The dictionary query is capped at 2,000 rows (line 32) with no signal when the cap is reached. |
 
-#### `sn_get_choices` (`src/tools/get-choices.ts`)
+#### `sn_get_choices` (`src/tools/core/get-choices.ts`)
 | # | Pri | Recommendation |
 |---|---|---|
 | H1 ✅ | P1 | **Pick the user's language.** Line 28 keeps the first label per value whatever its language, so a label can come back in German for an English user. Filter on `language` = the user's `preferred_language`, falling back to `en`. |
 | H2 | P2 | **Dependent choices.** Return `dependent_value` and accept an optional `depends_on` filter (for example the `subcategory` choices for `category=network`). Without this, the model offers subcategories that don't fit the category. |
 
-#### `sn_whoami` (`src/tools/whoami.ts`)
+#### `sn_whoami` (`src/tools/core/whoami.ts`)
 | # | Pri | Recommendation |
 |---|---|---|
 | M1 ◐ | P1 | **Return `sys_id` and group membership.** `sys_id` isn't in the field list (line 18), and "my team's incidents" needs the user's groups (`sys_user_grmember`). Add `groups: [{ sys_id, name }]` and, optionally, a summary of roles. |

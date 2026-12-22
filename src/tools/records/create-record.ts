@@ -1,6 +1,6 @@
-import { tableName } from "../helpers.ts";
-import { fieldValues, type RegisterTool } from "./shared.ts";
-import { assertWritableFields, writeSummary } from "./write-shared.ts";
+import { tableName } from "../../helpers.ts";
+import { fieldValues, type RegisterTool } from "../shared.ts";
+import { assertWritableFields, writeSummary } from "../write-shared.ts";
 
 export const registerCreateRecord: RegisterTool = (ctx) => {
   const { tool, sn, policy } = ctx;

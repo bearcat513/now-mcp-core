@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { searchText } from "../helpers.ts";
-import { READ, type RegisterTool } from "./shared.ts";
+import { searchText } from "../../helpers.ts";
+import { READ, type RegisterTool } from "../shared.ts";
 
 export const registerFindTables: RegisterTool = ({ tool, sn, config, policy }) => {
   tool(

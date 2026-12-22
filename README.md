@@ -38,7 +38,7 @@ To use it from Claude Code: `claude mcp add --transport http servicenow http://l
 | `src/cache.ts` | TTL + LRU promise cache |
 | `src/helpers.ts` | Zod identifier schemas, error classification, default fields, `tableHierarchy()` |
 | `src/qbr.ts`, `src/qbr-deck.ts` | QBR period math, data shape and talking points; the .pptx builder (`pptxgenjs`) |
-| `src/tools/` | `index.ts` has `createServer()`; one file per tool or tool family; `shared.ts` has the tool wrapper and record lookup |
+| `src/tools/` | `index.ts` has `createServer()`; `shared.ts` has the tool wrapper and record lookup, `write-shared.ts` the write checks; one folder per toolset: `core/` (discovery and generic reads), `records/` (generic writes), `journal/`, `approvals/`, `knowledge/`, `qbr/`, `development/` |
 | `src/audit.ts` | Token-hash → user_name resolver and the audit line type |
 | `src/rate-limit.ts` | Per-caller token bucket |
 | `src/app.ts` | Hono app: `/health`, audit, auth, rate limit, stateless `/mcp` and `/mcp/<profile>` |

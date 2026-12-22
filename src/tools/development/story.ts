@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { display, raw, recordNumber, sysId, ToolInputError, truncateValues } from "../helpers.ts";
-import { READ, type RegisterTool, type ToolContext } from "./shared.ts";
+import { display, raw, recordNumber, sysId, ToolInputError, truncateValues } from "../../helpers.ts";
+import { READ, type RegisterTool, type ToolContext } from "../shared.ts";
 import {
   choiceValue,
   currentUser,
@@ -13,7 +13,7 @@ import {
   str,
   UPDATE_SET_TABLE,
   UPDATE_XML_TABLE,
-} from "./dev-shared.ts";
+} from "./shared.ts";
 
 type Row = Record<string, unknown>;
 

@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { tableName } from "../helpers.ts";
-import { READ, type RegisterTool } from "./shared.ts";
+import { tableName } from "../../helpers.ts";
+import { READ, type RegisterTool } from "../shared.ts";
 
 export const registerDescribeTable: RegisterTool = ({ tool, meta, policy }) => {
   tool(

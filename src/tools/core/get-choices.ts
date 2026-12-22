@@ -1,5 +1,5 @@
-import { plainFieldName, tableName } from "../helpers.ts";
-import { READ, type RegisterTool } from "./shared.ts";
+import { plainFieldName, tableName } from "../../helpers.ts";
+import { READ, type RegisterTool } from "../shared.ts";
 
 export const registerGetChoices: RegisterTool = ({ tool, sn, meta, policy }) => {
   tool(

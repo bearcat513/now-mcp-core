@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { displayValue, fieldName, tableName } from "../helpers.ts";
-import { encodedQuery, READ, type RegisterTool } from "./shared.ts";
+import { displayValue, fieldName, tableName } from "../../helpers.ts";
+import { encodedQuery, READ, type RegisterTool } from "../shared.ts";
 
 const STATS = ["avg", "sum", "min", "max"] as const;
 const statFields = (what: string) =>

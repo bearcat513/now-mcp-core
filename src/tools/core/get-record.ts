@@ -1,6 +1,6 @@
-import { displayValue, fieldList, recordNumber, sysId, tableName, ToolInputError, truncateValues } from "../helpers.ts";
+import { displayValue, fieldList, recordNumber, sysId, tableName, ToolInputError, truncateValues } from "../../helpers.ts";
 import { chooseFields, DEFAULT_FIELDS_NOTE } from "./query.ts";
-import { findByNumber, READ, type RegisterTool } from "./shared.ts";
+import { findByNumber, READ, type RegisterTool } from "../shared.ts";
 
 export const registerGetRecord: RegisterTool = (ctx) => {
   const { tool, sn, policy } = ctx;
